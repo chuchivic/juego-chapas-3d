@@ -30,7 +30,9 @@ así que los `git push` hay que hacerlos desde la terminal de WSL, no desde Powe
 Un solo sitio: el repo hace de código y de hosting, gratis, HTTPS y CDN de GitHub incluidos.
 URL final: <https://chuchivic.github.io/juego-chapas-3d/>
 
-### 1. Crear el repo vacío (una vez, 20 s)
+### 1. Crear el repo vacío (una vez, 20 s) — ya hecho ✅
+
+> Referencia por si algún día se recrea el repo; hoy ya existe y está enlazado como `origin`.
 
 Abre <https://github.com/new> y rellena:
 
