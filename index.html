@@ -14,6 +14,7 @@
       <div class="hud__left">
         <span class="badge">Tiros <b id="shots">0</b></span>
         <span class="badge badge--soft">Récord <b id="best">—</b></span>
+        <span class="badge badge--soft">Baches <b id="potholes">0</b></span>
       </div>
       <div class="hud__right">
         <button
@@ -31,14 +32,15 @@
     <div class="power" id="power"><i id="powerFill"></i></div>
 
     <p class="hint" id="hint">
-      Arrastra el ratón en la dirección del tiro y suelta &mdash; la flecha marca dirección y fuerza
+      Arrastra en la dirección del tiro y suelta: la flecha marca dirección y fuerza &mdash;
+      la pista es ancha, pero no se puede salir &mdash; ¡ojo con los baches!
     </p>
 
     <div class="overlay" id="win" hidden>
       <div class="card">
         <div class="card__emoji">🏆</div>
         <h1>¡Dentro!</h1>
-        <p>Has colado la chapa en <b id="winShots">0</b> tiros.</p>
+        <p>Has colado la chapa en <b id="winShots">0</b> tiros y te has comido <b id="winPotholes">0</b> baches.</p>
         <button id="again" class="btn" type="button">Jugar otra vez</button>
       </div>
     </div>
@@ -58,6 +60,8 @@
    · Pista larga generada al azar en cada partida (rectas y curvas suaves).
    · Pulsas, arrastras y sueltas: aparece una flecha que indica la dirección y
      la fuerza del tiro (más larga y más roja = más fuerte).
+   · Pista el doble de ancha y cerrada: es imposible salirse del recorrido.
+   · Baches por el trazado: frenan de golpe, dan bandazos y suenan.
    · Física propia: rozamiento, rebotes en las paredes y caída en el agujero.
    · Música ambiental generada con WebAudio (pads, bajo y kalimba).
    · three.js se carga desde CDN mediante el importmap de index.html.
@@ -67,21 +71,26 @@ import * as THREE from 'three';
 
 /* ---------------------------------------------------------------- AJUSTES */
 const CFG = {
-  halfWidth: 1.6,       // media anchura de la pista
-  wallHeight: 0.5,      // altura de las paredes
-  wallThickness: 0.16,  // grosor de las paredes
-  samples: 800,         // muestras de la spline (geometría + colisiones)
+  halfWidth: 3.2,          // media anchura de la pista (el doble que antes)
+  wallHeight: 0.58,        // altura de las paredes
+  wallThickness: 0.18,     // grosor de las paredes
+  samples: 800,            // muestras de la spline (geometría + colisiones)
   chapaRadius: 0.34,
   chapaHeight: 0.16,
-  friction: 5.2,        // desaceleración por rozamiento (u/s²)
-  maxSpeed: 13.5,       // velocidad con el arrastre al máximo
-  minSpeed: 2.0,        // velocidad con el arrastre mínimo
-  maxDrag: 3.0,         // arrastre máximo en unidades de mundo
-  wallGap: 0.04,        // margen extra contra las paredes
-  restitution: 0.55,    // rebote contra las paredes
-  holeRadius: 0.84,     // radio del agujero / meta
-  startIndex: 10,       // muestra donde arranca la chapa
-  holeOffset: 30,       // muestras desde el final hasta el centro del agujero
+  friction: 5.2,           // desaceleración por rozamiento (u/s²)
+  maxSpeed: 14.0,          // velocidad con el arrastre al máximo
+  minSpeed: 2.0,           // velocidad con el arrastre mínimo
+  maxDrag: 3.4,            // arrastre máximo en unidades de mundo
+  wallGap: 0.04,           // margen extra contra las paredes
+  restitution: 0.55,       // rebote contra las paredes
+  holeRadius: 0.84,        // radio del agujero / meta
+  startIndex: 10,          // muestra donde arranca la chapa
+  holeOffset: 30,          // muestras desde el final hasta el centro del agujero
+  potholeFriction: 26,     // frenada extra mientras la chapa está en un bache
+  potholeKick: 1.9,        // bandazo que da el bache al pisarlo (u/s)
+  potholeSpacing: 5.4,     // separación mínima entre baches (unidades)
+  potholeCap: 9,           // baches como máximo por pista
+  bumpRecovery: 3.4,       // velocidad con la que se recupera del bache (1/s)
 };
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -90,11 +99,13 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const canvas = document.getElementById('scene');
 const elShots = document.getElementById('shots');
 const elBest = document.getElementById('best');
+const elPotholes = document.getElementById('potholes');
 const elHint = document.getElementById('hint');
 const elPower = document.getElementById('power');
 const elPowerFill = document.getElementById('powerFill');
 const elWin = document.getElementById('win');
 const elWinShots = document.getElementById('winShots');
+const elWinPotholes = document.getElementById('winPotholes');
 const elReset = document.getElementById('reset');
 const elAgain = document.getElementById('again');
 const elMusic = document.getElementById('music');
@@ -135,10 +146,10 @@ const sun = new THREE.DirectionalLight(0xfff3e0, 2.15);
 sun.position.copy(SUN_OFFSET);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -19;
-sun.shadow.camera.right = 19;
-sun.shadow.camera.top = 21;
-sun.shadow.camera.bottom = -21;
+sun.shadow.camera.left = -24;
+sun.shadow.camera.right = 24;
+sun.shadow.camera.top = 27;
+sun.shadow.camera.bottom = -27;
 sun.shadow.camera.near = 1;
 sun.shadow.camera.far = 88;
 sun.shadow.camera.updateProjectionMatrix(); // imprescindible tras cambiar el frustum
@@ -531,6 +542,30 @@ function trackTexture() {
     ctx.fillRect(size / 2 - 5, y + 16, 10, 40);
   }
 
+  // dos carriles más (la pista es ancha): líneas discontinuas suaves
+  ctx.fillStyle = 'rgba(233,240,250,0.32)';
+  for (const x of [Math.round(size * 0.27), Math.round(size * 0.73)]) {
+    for (let y = 0; y < size; y += 58) {
+      ctx.fillRect(x - 3, y + 9, 6, 26);
+    }
+  }
+
+  // manchas de parcheado, para que el asfalto no sea tan plano
+  for (let i = 0; i < 26; i++) {
+    ctx.fillStyle = `rgba(12,15,20,${0.05 + Math.random() * 0.09})`;
+    ctx.beginPath();
+    ctx.ellipse(
+      Math.random() * size,
+      Math.random() * size,
+      14 + Math.random() * 42,
+      10 + Math.random() * 26,
+      Math.random() * Math.PI,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  }
+
   const tex = new THREE.CanvasTexture(cv);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -581,6 +616,23 @@ function getTrackMaterials() {
       emissiveIntensity: 1.5,
       roughness: 0.35,
       metalness: 0.8,
+    }),
+    pothole: new THREE.MeshStandardMaterial({
+      color: 0x090703,
+      roughness: 0.99,
+      metalness: 0.0,
+    }),
+    potholeRim: new THREE.MeshStandardMaterial({
+      color: 0x4a4234,
+      emissive: 0x5a3712,
+      emissiveIntensity: 0.35,
+      roughness: 0.88,
+      metalness: 0.18,
+    }),
+    rubble: new THREE.MeshStandardMaterial({
+      color: 0x2a303c,
+      roughness: 0.94,
+      metalness: 0.12,
     }),
   };
   return trackMats;
@@ -640,7 +692,7 @@ function pathControlPoints(segs, step = 2.2, x0 = 0, z0 = 6) {
  * @param {() => number} rand  generador de números en [0,1)
  * @param {number} target      longitud aproximada del recorrido
  */
-function randomControlPoints(rand, target = 42) {
+function randomControlPoints(rand, target = 46) {
   const pick = (a, b) => a + rand() * (b - a);
   const limit = THREE.MathUtils.degToRad(62);
   const segs = [];
@@ -648,7 +700,7 @@ function randomControlPoints(rand, target = 42) {
   let length = 0;
   let curves = 0;
 
-  const lead = pick(5, 6.5); // recta de salida
+  const lead = pick(6.5, 8); // recta de salida (más larga: la pista es ancha)
   segs.push(['line', lead]);
   length += lead;
 
@@ -656,8 +708,9 @@ function randomControlPoints(rand, target = 42) {
     const wantsCurve = curves < 2 || rand() < (length < target ? 0.58 : 0.2);
 
     if (wantsCurve) {
-      const R = pick(4.8, 8);
-      const half = THREE.MathUtils.degToRad(pick(24, 50));
+      // radios generosos: con la pista ancha, curvas cerradas se comerían el muro
+      const R = pick(9, 15);
+      const half = THREE.MathUtils.degToRad(pick(20, 44));
 
       // sentido de giro que mantenga el rumbo dentro del límite
       const canLeft = Math.abs(th + half) <= limit;
@@ -673,13 +726,13 @@ function randomControlPoints(rand, target = 42) {
       th += dir * half;
       curves += 1;
     } else {
-      const len = pick(3.5, 6.5);
+      const len = pick(4, 7);
       segs.push(['line', len]);
       length += len;
     }
   }
 
-  segs.push(['line', pick(6.5, 8)]); // recta final para la meta
+  segs.push(['line', pick(7, 9)]); // recta final para la meta
   return pathControlPoints(segs, 2.2);
 }
 
@@ -718,7 +771,9 @@ function analyzePath(pts, needGap = 4.8) {
 
 /* ============================================================== LA PISTA */
 function buildTrack() {
-  const RULES = { minRadius: 3.1, minGap: 4.8, minLength: 44, maxLength: 62 };
+  // Con la pista ancha (media anchura 3.2) las curvas tienen que ser amplias y
+  // los tramos no contiguos deben quedar lejos, o los muros se pisarían.
+  const RULES = { minRadius: 8.2, minGap: 9.6, minLength: 44, maxLength: 62 };
   let pts = null;
   let curve = null;
 
@@ -743,16 +798,16 @@ function buildTrack() {
     }
   }
 
-  // Reserva: trazado fijo suave, siempre válido.
+  // Reserva: trazado fijo suave, siempre válido (ancho y con curvas amplias).
   if (!pts) {
     curve = new THREE.CatmullRomCurve3(
       pathControlPoints([
-        ['line', 6],
-        ['arc', 6, 0.7],
+        ['line', 8],
+        ['arc', 11, 0.5],
         ['line', 9],
-        ['arc', 6, -1.4],
+        ['arc', 11, -1],
         ['line', 9],
-        ['arc', 6, 0.7],
+        ['arc', 11, 0.5],
         ['line', 9],
       ]),
       false,
@@ -850,7 +905,79 @@ function buildTrack() {
 
   holeLight.position.set(holePos.x, 1.1, holePos.z);
 
-  return { pts, tan, nrm, N, holePos, holeIdx, ring, curve, group };
+  /* ---------------------------------------------------------- BACHES */
+  // Distancia media entre muestras: sirve para separar los baches en unidades.
+  let pathLen = 0;
+  for (let i = 1; i <= N; i++) pathLen += pts[i].distanceTo(pts[i - 1]);
+  const potholes = buildPotholes(group, pts, nrm, N, pathLen / Math.max(1, N), M);
+
+  return { pts, tan, nrm, N, holePos, holeIdx, ring, curve, group, potholes };
+}
+
+/**
+ * Reparte baches por el recorrido: discos de asfalto hundido con borde oxidado y
+ * cascotes. Nunca pisa la salida ni la meta, y guarda sitio entre ellos.
+ * Devuelve los datos que usa la física (`pos` y `radius`).
+ */
+function buildPotholes(group, pts, nrm, N, ds, M) {
+  const list = [];
+  const step = Math.max(2, Math.round(CFG.potholeSpacing / Math.max(1e-6, ds)));
+  const clearance = Math.ceil(3.4 / Math.max(1e-6, ds)); // hueco junto a salida y meta
+  const from = CFG.startIndex + clearance;
+  const to = N - CFG.holeOffset - clearance;
+  if (to - from < step) return list;
+
+  for (let i = from; i <= to && list.length < CFG.potholeCap; i += step) {
+    // desfase para que no queden todos a la misma altura del recorrido
+    const idx = clamp(Math.round(i + (Math.random() - 0.5) * step * 0.6), from, to);
+    const radius = 0.42 + Math.random() * 0.46;
+
+    // dentro de la calzada, sin comerse los muros
+    const latLimit = Math.max(0.2, CFG.halfWidth - radius - 0.55);
+    const lat = (Math.random() * 2 - 1) * latLimit;
+    const c = pts[idx];
+    const n = nrm[idx];
+    const pos = new THREE.Vector3(c.x + n.x * lat, 0, c.z + n.z * lat);
+
+    // forma irregular (siempre dentro del radio que usa la física)
+    const squash = 0.72 + Math.random() * 0.24;
+    const tilt = Math.random() * Math.PI;
+
+    const pit = new THREE.Mesh(new THREE.CircleGeometry(radius, 26), M.pothole);
+    pit.rotation.x = -Math.PI / 2;
+    pit.rotation.z = tilt;
+    pit.scale.set(1, squash, 1);
+    pit.position.set(pos.x, 0.012, pos.z);
+    group.add(pit);
+
+    const rim = new THREE.Mesh(
+      new THREE.TorusGeometry(radius + 0.008, 0.042, 8, 26),
+      M.potholeRim
+    );
+    rim.rotation.x = Math.PI / 2;
+    rim.rotation.z = tilt;
+    rim.scale.set(1, squash, 1);
+    rim.position.set(pos.x, 0.019, pos.z);
+    group.add(rim);
+
+    // cascotes de asfalto roto alrededor del borde
+    const chunks = 3 + Math.floor(Math.random() * 3);
+    for (let k = 0; k < chunks; k++) {
+      const ang = (k / chunks) * Math.PI * 2 + Math.random() * 0.9;
+      const rad = radius * (1.06 + Math.random() * 0.3);
+      const chunk = new THREE.Mesh(
+        new THREE.DodecahedronGeometry(0.035 + Math.random() * 0.045, 0),
+        M.rubble
+      );
+      chunk.position.set(pos.x + Math.cos(ang) * rad, 0.028, pos.z + Math.sin(ang) * rad);
+      chunk.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      group.add(chunk);
+    }
+
+    list.push({ pos, radius, inside: false });
+  }
+
+  return list;
 }
 
 /** Libera la geometría de la pista anterior (los materiales se reutilizan). */
@@ -984,9 +1111,12 @@ const state = {
   vel: new THREE.Vector3(),
   nearest: CFG.startIndex,
   shots: 0,
+  potholeHits: 0,
   phase: 'aim', // 'aim' | 'moving' | 'sinking' | 'won'
   sinkT: 0,
   best: 0,
+  bump: 0, // 1 al pisar un bache, baja sola (tumbo de la chapa)
+  bumpTilt: new THREE.Vector2(),
 };
 
 const camLook = new THREE.Vector3();
@@ -995,14 +1125,14 @@ function cameraTargets() {
   const i = clamp(state.nearest, 0, TRACK.N);
   const t = TRACK.tan[i];
   const pos = new THREE.Vector3(
-    state.pos.x - t.x * 6.4,
-    9.4,
-    state.pos.z - t.z * 6.4
+    state.pos.x - t.x * 8.2,
+    11.6,
+    state.pos.z - t.z * 8.2
   );
   const look = new THREE.Vector3(
-    state.pos.x + t.x * 3.4,
+    state.pos.x + t.x * 4.2,
     0.35,
-    state.pos.z + t.z * 3.4
+    state.pos.z + t.z * 4.2
   );
   return { pos, look };
 }
@@ -1160,8 +1290,11 @@ function syncChapaMesh() {
   chapa.position.x = state.pos.x;
   chapa.position.z = state.pos.z;
   if (state.phase !== 'sinking' && state.phase !== 'won') {
-    chapa.position.y = CFG.chapaHeight / 2;
+    // dentro de un bache la chapa se hunde un poco y se tumba de lado
+    chapa.position.y = CFG.chapaHeight / 2 - state.bump * 0.075;
   }
+  chapa.rotation.x = state.bumpTilt.x * state.bump;
+  chapa.rotation.z = state.bumpTilt.y * state.bump;
 }
 
 /** Animación de caída dentro del agujero. */
@@ -1193,6 +1326,7 @@ function winGame() {
   }
   elBest.textContent = String(state.best);
   elWinShots.textContent = String(state.shots);
+  elWinPotholes.textContent = String(state.potholeHits);
   elWin.hidden = false;
 
   AudioKit.blip({ freq: 700, freq2: 980, dur: 0.22, gain: 0.16, type: 'sine' });
@@ -1209,8 +1343,11 @@ function resetGame() {
   state.vel.set(0, 0, 0);
   state.nearest = CFG.startIndex;
   state.shots = 0;
+  state.potholeHits = 0;
   state.phase = 'aim';
   state.sinkT = 0;
+  state.bump = 0;
+  state.bumpTilt.set(0, 0);
 
   drag.active = false;
   drag.force = 0;
@@ -1218,6 +1355,7 @@ function resetGame() {
   elPower.classList.remove('is-on');
   elPowerFill.style.width = '0%';
   elShots.textContent = '0';
+  elPotholes.textContent = '0';
   elWin.hidden = true;
   elHint.classList.remove('is-hidden');
 
@@ -1240,6 +1378,10 @@ function tick() {
   }
   if (state.phase === 'sinking') {
     updateSink(dt);
+  }
+  // el tumbo del bache se recupera solo
+  if (state.bump > 0) {
+    state.bump = Math.max(0, state.bump - dt * CFG.bumpRecovery);
   }
 
   syncChapaMesh();
@@ -1444,6 +1586,141 @@ function checkHole() {
   }
 }
 
+/**
+ * Baches: el asfalto roto frena mucho más, escupe la chapa hacia un lado y
+ * suena a golpe. Nunca la saca de la pista: las paredes siguen mandando.
+ */
+function resolvePotholes(step) {
+  const list = TRACK.potholes;
+  if (!list || !list.length) return;
+
+  const p = state.pos;
+  const bite = CFG.chapaRadius * 0.35; // entra un poco antes de tocar el borde
+
+  for (let k = 0; k < list.length; k++) {
+    const hole = list[k];
+    const dx = p.x - hole.pos.x;
+    const dz = p.z - hole.pos.z;
+    const reach = hole.radius + bite;
+    const d2 = dx * dx + dz * dz;
+
+    if (d2 > reach * reach) {
+      hole.inside = false;
+      continue;
+    }
+
+    // dentro: frenada extra (el bache muerde la chapa)
+    const speed = Math.hypot(state.vel.x, state.vel.z);
+    if (speed > 0) {
+      const next = Math.max(0, speed - CFG.potholeFriction * step);
+      if (next <= 0) {
+        state.vel.set(0, 0, 0);
+      } else {
+        const k2 = next / speed;
+        state.vel.x *= k2;
+        state.vel.z *= k2;
+      }
+    }
+
+    // primer contacto: bandazo hacia fuera, tumbo y golpe seco
+    if (!hole.inside) {
+      hole.inside = true;
+      state.potholeHits += 1;
+      elPotholes.textContent = String(state.potholeHits);
+
+      const d = Math.sqrt(d2) || 1e-6;
+      const kick = CFG.potholeKick * (0.55 + Math.random() * 0.75);
+      state.vel.x += (dx / d) * kick;
+      state.vel.z += (dz / d) * kick;
+
+      state.bump = 1;
+      state.bumpTilt.set((Math.random() * 2 - 1) * 0.5, (Math.random() * 2 - 1) * 0.5);
+
+      AudioKit.blip({ freq: 150, freq2: 58, dur: 0.13, gain: 0.14, type: 'square' });
+    }
+  }
+}
+
+/**
+ * Red de seguridad: pase lo que pase (rebotes, bandazos de los baches) la chapa
+ * se queda siempre dentro del recorrido. Busca la muestra más cercana de toda
+ * la pista —la separación mínima entre tramos lo permite— y recorta la
+ * desviación lateral y los dos extremos.
+ */
+function containChapa() {
+  const p = state.pos;
+  state.nearest = nearestIndexGlobal(p.x, p.z);
+
+  const i = clamp(state.nearest, 0, TRACK.N);
+  const c = TRACK.pts[i];
+  const n = TRACK.nrm[i];
+  const limit = CFG.halfWidth - CFG.chapaRadius - CFG.wallGap;
+  const lateral = (p.x - c.x) * n.x + (p.z - c.z) * n.z;
+
+  if (Math.abs(lateral) > limit) {
+    const sign = lateral > 0 ? 1 : -1;
+    const excess = Math.abs(lateral) - limit;
+    p.x -= n.x * sign * excess;
+    p.z -= n.z * sign * excess;
+
+    const vn = state.vel.x * n.x * sign + state.vel.z * n.z * sign;
+    if (vn > 0) {
+      state.vel.x -= n.x * sign * vn * (1 + CFG.restitution);
+      state.vel.z -= n.z * sign * vn * (1 + CFG.restitution);
+    }
+  }
+
+  // extremos: ni por detrás de la salida ni más allá de la meta
+  const capGap = CFG.chapaRadius + CFG.wallThickness * 0.7;
+
+  const t0 = TRACK.tan[0];
+  const s0 = TRACK.pts[0];
+  const d0 = (p.x - s0.x) * t0.x + (p.z - s0.z) * t0.z;
+  if (d0 < capGap) {
+    p.x += t0.x * (capGap - d0);
+    p.z += t0.z * (capGap - d0);
+    const vn = state.vel.x * t0.x + state.vel.z * t0.z;
+    if (vn < 0) {
+      state.vel.x -= t0.x * vn * (1 + CFG.restitution);
+      state.vel.z -= t0.z * vn * (1 + CFG.restitution);
+    }
+  }
+
+  const tN = TRACK.tan[TRACK.N];
+  const eN = TRACK.pts[TRACK.N];
+  const dN = (p.x - eN.x) * tN.x + (p.z - eN.z) * tN.z;
+  if (dN > -capGap) {
+    p.x -= tN.x * (dN + capGap);
+    p.z -= tN.z * (dN + capGap);
+    const vn = state.vel.x * tN.x + state.vel.z * tN.z;
+    if (vn > 0) {
+      state.vel.x -= tN.x * vn * (1 + CFG.restitution);
+      state.vel.z -= tN.z * vn * (1 + CFG.restitution);
+    }
+  }
+}
+
+/** Si la chapa se para justo dentro de un bache, el borde la escupe fuera. */
+function pushOutOfPotholes() {
+  const list = TRACK.potholes;
+  if (!list || !list.length) return;
+
+  for (let k = 0; k < list.length; k++) {
+    const hole = list[k];
+    const dx = state.pos.x - hole.pos.x;
+    const dz = state.pos.z - hole.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d >= hole.radius) continue;
+
+    const out = hole.radius + CFG.chapaRadius * 0.5;
+    const ux = d > 1e-4 ? dx / d : 1;
+    const uz = d > 1e-4 ? dz / d : 0;
+    state.pos.x = hole.pos.x + ux * out;
+    state.pos.z = hole.pos.z + uz * out;
+    hole.inside = false;
+  }
+}
+
 /** Un paso de simulación con subpasos fijos para no atravesar paredes. */
 function stepPhysics(dt) {
   const h = 1 / 240;
@@ -1469,11 +1746,16 @@ function stepPhysics(dt) {
     state.pos.x += state.vel.x * step;
     state.pos.z += state.vel.z * step;
     resolveWalls();
+    resolvePotholes(step);
   }
+
+  // la chapa no se sale del recorrido aunque la física haga cosas raras
+  containChapa();
 
   if (Math.hypot(state.vel.x, state.vel.z) < 0.06) {
     state.vel.set(0, 0, 0);
-    state.nearest = nearestIndexGlobal(state.pos.x, state.pos.z);
+    pushOutOfPotholes();
+    containChapa();
     state.phase = 'aim';
   }
 

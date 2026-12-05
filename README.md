@@ -15,9 +15,15 @@ nueva en cada partida**, mientras suena una **música ambiental relajante** de f
 | Botón **♪** | Silencia o vuelve a poner la música (se recuerda entre partidas) |
 | Botón **Pista nueva** | Pista aleatoria nueva, chapa al inicio y contador a 0 |
 
-* Cada partida tiene un **trazado distinto**: rectas y curvas suaves generadas al azar, con
-  unos 50 unidades de largo (antes 29). Se descartan los trazados que se pisan o que tienen
-  curvas demasiado cerradas, así que siempre es jugable.
+* Cada partida tiene un **trazado distinto**: rectas y curvas amplias generadas al azar, con
+  unos 50 unidades de largo. Se descartan los trazados que se pisan o que tienen curvas
+  demasiado cerradas, así que siempre es jugable.
+* La pista es **el doble de ancha** (6,4 unidades) y va **cerrada por muros y tapas**: la chapa
+  no se puede salir del recorrido ni con rebotes ni con bandazos. Además hay una red de
+  seguridad que la recoloca dentro si la física se pasa de frenada.
+* Repartidos por el recorrido hay **baches**: al pisarlos la chapa frena de golpe, se tumba y
+  sale despedida hacia un lado (con golpe seco). El HUD lleva la cuenta (**Baches**) y sale en
+  la tarjeta de victoria.
 * La cámara sigue a la chapa y se orienta con la pista, así que **arrastrar hacia arriba
   en pantalla siempre es "hacia delante"** por la pista.
 * Los rebotes en las paredes frenan la chapa (restitución 0,55) y la pista tiene rozamiento:
