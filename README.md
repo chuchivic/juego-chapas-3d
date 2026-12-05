@@ -27,6 +27,14 @@ nueva en cada partida**, mientras suena una **música ambiental relajante** de f
   navegadores no dejan sonar audio sin un gesto del usuario.
 * El récord de tiros y el estado de la música se guardan en `localStorage`.
 
+## Demo online
+
+El juego está publicado con **GitHub Pages**, sin build ni servidor:
+
+<https://chuchivic.github.io/juego-chapas-3d/>
+
+Se publica solo cada `git push` a `main` (ver [DEPLOY.md](DEPLOY.md)).
+
 ## Cómo abrirlo
 
 **Doble clic en `index.html`** y listo. El juego va entero dentro del HTML (el JavaScript está

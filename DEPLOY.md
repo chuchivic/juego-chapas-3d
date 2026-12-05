@@ -1,106 +1,129 @@
-# Desplegar Chapas 3D en Vercel (y subirlo a GitHub)
+# Publicar Chapas 3D
 
 El proyecto es **100 % estático**: `index.html` + `styles.css`, sin build, sin dependencias npm.
-Vercel lo detecta como *Other* y lo sirve tal cual. `vercel.json` solo añade cabeceras de
-seguridad y evita que el HTML se quede cacheado tras un deploy.
+Eso significa que cualquier hosting de ficheros sirve. Tres opciones, de más simple a más flexible.
 
-> **Requisito en este equipo:** el CLI necesita tu sesión. Aquí no hay `vercel` ni `gh`
-> instalados ni tokens guardados, así que el login lo tienes que autorizar tú una vez
-> (navegador) o pegar un token. Después ya todo es automático.
+Ya viene preparado:
 
----
+| Fichero | Para qué |
+| --- | --- |
+| `.nojekyll` | Evita que GitHub Pages pase el sitio por Jekyll (publica más rápido y sin sorpresas) |
+| `vercel.json` | Solo si se usa Vercel: cabeceras de seguridad y HTML sin caché |
+| `.gitignore` | `.vercel/`, `node_modules/`, logs, ficheros de sistema |
 
-## Opción A — Arrastrar la carpeta (la más rápida, sin terminal)
-
-1. Entra en <https://vercel.com/new> con tu cuenta.
-2. Pestaña **Deploy without Git** / arrastra la carpeta del proyecto a la zona de subida.
-3. *Project name*: `juego-chapas-3d` → **Deploy**.
-4. Te queda en `https://juego-chapas-3d.vercel.app`.
-
-No hay nada que configurar: *Framework Preset* = Other, *Build Command* vacío,
-*Output Directory* = la raíz.
+En este equipo la clave SSH de GitHub está en **WSL** (`~/.ssh/id_ed25519`, cuenta `chuchivic`),
+así que los `git push` hay que hacerlos desde la terminal de WSL, no desde PowerShell.
 
 ---
 
-## Opción B — Vercel CLI (desde PowerShell, en esta carpeta)
+## Opción 1 — GitHub Pages (recomendada) 🥇
 
-```powershell
-cd C:\Users\chuchivic\.cline\data\workspaces\chat\juego-chapas-3d
+Un solo sitio: el repo hace de código y de hosting, gratis, HTTPS y CDN de GitHub incluidos.
+URL final: <https://chuchivic.github.io/juego-chapas-3d/>
 
-# 1) Login: abre el navegador y confirma (solo la primera vez)
-npx --yes vercel@latest login
+### 1. Crear el repo vacío (una vez, 20 s)
 
-# 2) Primer deploy -> crea el proyecto y pregunta nombre/ajustes (acepta los valores por defecto)
-npx --yes vercel@latest
+Abre <https://github.com/new> y rellena:
 
-# 3) Deploy a producción, sin preguntas
-npx --yes vercel@latest --prod
-```
+* *Repository name*: `juego-chapas-3d`
+* *Public* (Pages gratis solo en repos públicos con cuenta free)
+* **No** marques *Add a README*, **ni** `.gitignore`, **ni** licencia (el repo local ya los tiene)
 
-Si prefieres no hacer login interactivo (CI, otra máquina), crea un token en
-<https://vercel.com/account/tokens> y usa:
+O por URL directa: <https://github.com/new?name=juego-chapas-3d&owner=chuchivic>
 
-```powershell
-npx --yes vercel@latest --prod --yes --token $env:VERCEL_TOKEN
-```
+### 2. Subir el código (desde WSL)
 
-La primera ejecución crea `.vercel/` (ignorada por `.gitignore`) con el id del proyecto;
-a partir de ahí `vercel --prod` siempre publica sobre el mismo proyecto.
-
----
-
-## Opción C — GitHub + Vercel (deploy automático en cada push)
-
-### C.1 Crear el repo y subir
-
-El repo local ya está inicializado y con el primer commit hecho. Solo falta el remoto:
-
-```powershell
-cd C:\Users\chuchivic\.cline\data\workspaces\chat\juego-chapas-3d
-
-git remote add origin https://github.com/TU_USUARIO/juego-chapas-3d.git
+```bash
+cd /mnt/c/Users/chuchivic/.cline/data/workspaces/chat/juego-chapas-3d
+git remote add origin git@github.com:chuchivic/juego-chapas-3d.git
 git branch -M main
 git push -u origin main
 ```
 
-Crea antes el repo vacío en <https://github.com/new> (sin README, sin .gitignore) o usa el
-GitHub CLI:
+### 3. Activar Pages (una vez, 3 clics)
 
-```powershell
-winget install --id GitHub.cli -e      # instala gh (una vez)
-gh auth login                          # login en el navegador (una vez)
-gh repo create juego-chapas-3d --public --source . --remote origin --push
+Repo → **Settings** → **Pages** → *Build and deployment*:
+
+* *Source*: **Deploy from a branch**
+* *Branch*: **main** / **/ (root)**
+* **Save**
+
+En 30–60 s el sitio está en `https://chuchivic.github.io/juego-chapas-3d/`.
+A partir de ahí, cada `git push` a `main` republica solo (tarda un poco por la CDN).
+
+### Alternativa sin clics: Pages por API
+
+Con un token personal (`repo` clásico, o *fine-grained* con *Pages: Read and write* y
+*Administration: Read and write*) se puede hacer todo desde aquí:
+
+```bash
+curl -X POST -H "Authorization: Bearer $GITHUB_TOKEN" \
+     -H "Accept: application/vnd.github+json" \
+     https://api.github.com/repos/chuchivic/juego-chapas-3d/pages \
+     -d '{"source":{"branch":"main","path":"/"}}'
 ```
-
-### C.2 Conectar Vercel al repo
-
-1. <https://vercel.com/new> → **Import Git Repository** → elige `juego-chapas-3d`.
-   (Si el repo es privado, antes autoriza a Vercel para tu cuenta de GitHub.)
-2. Settings sugeridos: *Framework Preset* `Other`, *Build Command* vacío,
-   *Output Directory* `./`, *Install Command* vacío.
-3. **Deploy**. A partir de aquí cada `git push` a `main` publica solo.
 
 ---
 
-## Comprobaciones después del deploy
+## Opción 2 — Vercel
+
+Útil si quieres *Preview Deployments* por rama y dominios propios con un clic.
+`vercel.json` ya está puesto.
+
+**a) Arrastrar la carpeta (sin terminal):** <https://vercel.com/new> → *Deploy without Git* →
+arrastra la carpeta → *Project name* `juego-chapas-3d` → **Deploy**.
+Queda en `https://juego-chapas-3d.vercel.app`.
+
+**b) CLI:**
+
+```powershell
+cd C:\Users\chuchivic\.cline\data\workspaces\chat\juego-chapas-3d
+npx --yes vercel@latest login     # abre el navegador, una vez
+npx --yes vercel@latest --prod    # publica
+```
+
+Sin login interactivo (CI): token de <https://vercel.com/account/tokens> y
+`npx --yes vercel@latest --prod --yes --token $env:VERCEL_TOKEN`.
+
+**c) Conectado al repo de GitHub (auto-deploy):** <https://vercel.com/new> →
+*Import Git Repository* → `juego-chapas-3d`. Ajustes: *Framework* `Other`, *Build Command*
+vacío, *Output Directory* `./`, *Install Command* vacío.
+
+> Ojo: no mezcles Pages y Vercel sirviendo el mismo repo sin querer; si usas Vercel, borra el
+> *custom domain* que no uses para no tener dos versiones vivas.
+
+---
+
+## Opción 3 — Otros hostings estáticos
+
+| Servicio | Cómo | Nota |
+| --- | --- | --- |
+| **Netlify Drop** | <https://app.netlify.com/drop> y arrastras la carpeta | Sin CLI, te da URL `*.netlify.app` |
+| **Cloudflare Pages** | *Upload assets* o conectas el repo | Muy rápido, plan free generoso |
+| **surge.sh** | `npx surge` en la carpeta | Pide email/contraseña la primera vez |
+
+En todos: *build command* vacío y *output/public directory* = raíz del proyecto.
+
+---
+
+## Comprobaciones después de publicar
 
 * La URL responde `200` y el título es “Chapas 3D — tira y suelta”.
-* `https://TU-DOMINIO/vercel.svg` no existe (correcto) pero `styles.css` sí carga con
-  `Content-Type: text/css`.
-* `index.html` debe devolver `cache-control: public, max-age=0, must-revalidate`
-  (lo pone `vercel.json`).
-* En DevTools → Network, `three.module.js` se descarga de `unpkg.com` con `200`.
+* `styles.css` carga con `Content-Type: text/css` (si sale `text/html`, es un 404 disfrazado:
+  revisa que esté en la raíz de la rama publicada).
+* DevTools → Network: `three.module.js` desde `unpkg.com` con `200`.
+* En móvil: el `viewport` ya está puesto y el arrastre usa eventos *pointer*, así que funciona
+  con dedo.
 
 ## Notas
 
-* **Sin variables de entorno.** No hay API keys ni backend.
-* **Dependencia externa:** three.js r160 se carga del CDN de unpkg (ver el `importmap` de
-  `index.html`). Si algún día quieres que el juego funcione sin internet, descarga
-  `three.module.js` a `vendor/three.module.js` y cambia el `importmap` a esa ruta relativa;
-  entonces el deploy queda autocontenido.
-* **Dominio propio:** Vercel → Project → *Settings* → *Domains* → *Add*, y apunta el DNS
-  (`A 76.76.21.21` para el dominio raíz, `CNAME cname.vercel-dns.com` para `www`).
-* **Rama de producción:** Vercel publica `main` en producción y el resto de ramas como
-  *Preview Deployments* con URL propia.
-* `localStorage` guarda récord y preferencia de música: es por navegador y por dominio, así
-  que el récord de `file://` no se hereda en el dominio de Vercel.
+* **Sin variables de entorno, sin backend, sin API keys.**
+* **Dependencia externa:** three.js r160 se descarga del CDN de unpkg (ver el `importmap` de
+  `index.html`). Si quieres que el juego funcione sin internet, guarda
+  `three.module.js` en `vendor/three.module.js` y cambia el `importmap` a esa ruta relativa.
+* **Rutas relativas:** `index.html` referencia `styles.css` sin `/` delante, así que funciona
+  igual en la raíz (`vercel.app`) que en un subdirectorio (`github.io/juego-chapas-3d/`).
+* **`localStorage`** (récord y preferencia de música) es por navegador y **por origen**: el
+  récord de `file://` no se hereda al dominio publicado.
+* **GitHub Pages y la caché:** tras un push, los ficheros pueden tardar ~1 min en refrescarse;
+  fuerza recarga con Ctrl+F5 si ves la versión vieja.
