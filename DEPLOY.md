@@ -3,6 +3,15 @@
 El proyecto es **100 % estático**: `index.html` + `styles.css`, sin build, sin dependencias npm.
 Eso significa que cualquier hosting de ficheros sirve. Tres opciones, de más simple a más flexible.
 
+> **Estado actual: ya está publicado** con la Opción 1 ✅
+> * Juego: <https://chuchivic.github.io/juego-chapas-3d/>
+> * Repo: <https://github.com/chuchivic/juego-chapas-3d> (público, rama `main`)
+> * Pages: *Deploy from a branch* → `main` / `/` (build `legacy`, HTTPS forzado, `.nojekyll` incluido)
+>
+> Comprobado el día de la publicación: `/` → `200 text/html` (43 777 B), `/index.html` → `200`,
+> `/styles.css` → `200 text/css` (4 214 B), título “Chapas 3D — tira y suelta”.
+> Desde entonces basta `git push origin main` para republicar.
+
 Ya viene preparado:
 
 | Fichero | Para qué |
@@ -51,10 +60,25 @@ Repo → **Settings** → **Pages** → *Build and deployment*:
 En 30–60 s el sitio está en `https://chuchivic.github.io/juego-chapas-3d/`.
 A partir de ahí, cada `git push` a `main` republica solo (tarda un poco por la CDN).
 
-### Alternativa sin clics: Pages por API
+### Alternativa sin clics: todo con GitHub CLI (es lo que se usó)
 
-Con un token personal (`repo` clásico, o *fine-grained* con *Pages: Read and write* y
-*Administration: Read and write*) se puede hacer todo desde aquí:
+`gh` está instalado en WSL (`~/.local/bin/gh`, v2.106.1). Secuencia completa, de cero a publicado:
+
+```bash
+gh auth login --hostname github.com --git-protocol ssh --web   # una vez: código de 8 caracteres
+gh repo create juego-chapas-3d --public --source . --remote origin --push \
+   --description "Chapas 3D - juego three.js con tiro por arrastre"
+printf '{"source":{"branch":"main","path":"/"}}' \
+  | gh api --method POST repos/chuchivic/juego-chapas-3d/pages --input -
+gh api repos/chuchivic/juego-chapas-3d/pages      # hasta que status sea "built"
+```
+
+Ojo: el JSON del `POST` hay que pasarlo **literal** (fichero o `printf` sin comillas escapadas);
+si se manda con `\"` dentro, la API responde `400 Problems parsing JSON`. Pasados ~30-60 s el
+sitio queda vivo en `https://chuchivic.github.io/juego-chapas-3d/`.
+
+Si algún día hay que repetirlo desde otro sitio con token personal (`repo` clásico, o *fine-grained*
+con *Pages: Read and write* y *Administration: Read and write*):
 
 ```bash
 curl -X POST -H "Authorization: Bearer $GITHUB_TOKEN" \
