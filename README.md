@@ -81,6 +81,8 @@ Dentro del `<script>` de `index.html`:
 | `createChapa()` / `createArrow()` | Modelos 3D de la chapa y de la flecha de apuntado |
 | `pointerToWorld()` | Convierte el ratón a coordenadas del plano de juego |
 | `resolveWalls()` | Colisiones con paredes laterales y tapas de los extremos |
+| `buildPotholes()` / `resolvePotholes()` | Baches: cráteres repartidos por el recorrido y su efecto al pisarlos |
+| `containChapa()` | Red de seguridad: devuelve la chapa al recorrido en cada frame |
 | `stepPhysics()` | Rozamiento + integración con subpasos de 1/240 s |
 | `checkHole()` / `updateSink()` | Detección de la meta y animación de caída |
 | `AudioKit` | Efectos de sonido del tiro y del acierto |
@@ -98,9 +100,15 @@ Casi todo se toca en `CFG`, al principio del `<script>` de `index.html`:
 Para la pista, en `randomControlPoints()` y en `RULES` (dentro de `buildTrack()`):
 
 * `target` → largo objetivo del trazado antes de la recta final.
-* `pick(4.8, 8)` → radio de las curvas (más pequeño = curvas más cerradas).
-* `pick(24, 50)` → ángulo de las curvas en grados.
+* `pick(9, 15)` → radio de las curvas (más pequeño = curvas más cerradas).
+* `pick(20, 44)` → ángulo de las curvas en grados.
 * `RULES.minGap` → separación mínima entre tramos (subirlo si quieres pistas más abiertas).
+
+Y para los baches, también en `CFG`:
+
+* `potholeSpacing` / `potholeCap` → cada cuánto aparece uno y cuántos como máximo.
+* `potholeFriction` → cuánto frena la chapa al pisarlo.
+* `potholeKick` → fuerza del bandazo lateral que la desvía.
 
 Para la música, en `Music`:
 
