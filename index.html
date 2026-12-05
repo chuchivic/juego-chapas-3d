@@ -1,0 +1,1484 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Chapas 3D — tira y suelta</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="scene"></canvas>
+
+    <header class="hud">
+      <div class="hud__left">
+        <span class="badge">Tiros <b id="shots">0</b></span>
+        <span class="badge badge--soft">Récord <b id="best">—</b></span>
+      </div>
+      <div class="hud__right">
+        <button
+          id="music"
+          class="btn btn--ghost btn--icon"
+          type="button"
+          title="Música: sí"
+          aria-label="Música"
+          aria-pressed="true"
+        >♪</button>
+        <button id="reset" class="btn btn--ghost" type="button">Pista nueva</button>
+      </div>
+    </header>
+
+    <div class="power" id="power"><i id="powerFill"></i></div>
+
+    <p class="hint" id="hint">
+      Arrastra el ratón en la dirección del tiro y suelta &mdash; la flecha marca dirección y fuerza
+    </p>
+
+    <div class="overlay" id="win" hidden>
+      <div class="card">
+        <div class="card__emoji">🏆</div>
+        <h1>¡Dentro!</h1>
+        <p>Has colado la chapa en <b id="winShots">0</b> tiros.</p>
+        <button id="again" class="btn" type="button">Jugar otra vez</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+    }
+  }
+  </script>
+  <script type="module">
+/* ============================================================================
+   CHAPAS 3D — juego de chapas con tiro por arrastre
+   ----------------------------------------------------------------------------
+   · Pista larga generada al azar en cada partida (rectas y curvas suaves).
+   · Pulsas, arrastras y sueltas: aparece una flecha que indica la dirección y
+     la fuerza del tiro (más larga y más roja = más fuerte).
+   · Física propia: rozamiento, rebotes en las paredes y caída en el agujero.
+   · Música ambiental generada con WebAudio (pads, bajo y kalimba).
+   · three.js se carga desde CDN mediante el importmap de index.html.
+   ========================================================================== */
+
+import * as THREE from 'three';
+
+/* ---------------------------------------------------------------- AJUSTES */
+const CFG = {
+  halfWidth: 1.6,       // media anchura de la pista
+  wallHeight: 0.5,      // altura de las paredes
+  wallThickness: 0.16,  // grosor de las paredes
+  samples: 800,         // muestras de la spline (geometría + colisiones)
+  chapaRadius: 0.34,
+  chapaHeight: 0.16,
+  friction: 5.2,        // desaceleración por rozamiento (u/s²)
+  maxSpeed: 13.5,       // velocidad con el arrastre al máximo
+  minSpeed: 2.0,        // velocidad con el arrastre mínimo
+  maxDrag: 3.0,         // arrastre máximo en unidades de mundo
+  wallGap: 0.04,        // margen extra contra las paredes
+  restitution: 0.55,    // rebote contra las paredes
+  holeRadius: 0.84,     // radio del agujero / meta
+  startIndex: 10,       // muestra donde arranca la chapa
+  holeOffset: 30,       // muestras desde el final hasta el centro del agujero
+};
+
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+/* ------------------------------------------------------------------- DOM */
+const canvas = document.getElementById('scene');
+const elShots = document.getElementById('shots');
+const elBest = document.getElementById('best');
+const elHint = document.getElementById('hint');
+const elPower = document.getElementById('power');
+const elPowerFill = document.getElementById('powerFill');
+const elWin = document.getElementById('win');
+const elWinShots = document.getElementById('winShots');
+const elReset = document.getElementById('reset');
+const elAgain = document.getElementById('again');
+const elMusic = document.getElementById('music');
+
+/* -------------------------------------------------- RENDERER, ESCENA, LUZ */
+const renderer = new THREE.WebGLRenderer({
+  canvas,
+  antialias: true,
+  powerPreference: 'high-performance',
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight, false);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x070a12);
+scene.fog = new THREE.Fog(0x070a12, 42, 96);
+
+const camera = new THREE.PerspectiveCamera(
+  55,
+  window.innerWidth / Math.max(1, window.innerHeight),
+  0.1,
+  300
+);
+camera.position.set(0, 9.5, 15);
+
+const hemi = new THREE.HemisphereLight(0x9dc0ff, 0x121722, 0.95);
+scene.add(hemi);
+
+// El sol y la luz de contorno acompañan a la chapa: la pista es larga y cambia.
+const SUN_OFFSET = new THREE.Vector3(14, 24, 16);
+const RIM_OFFSET = new THREE.Vector3(-6.5, 6.5, 5.5);
+
+const sun = new THREE.DirectionalLight(0xfff3e0, 2.15);
+sun.position.copy(SUN_OFFSET);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -19;
+sun.shadow.camera.right = 19;
+sun.shadow.camera.top = 21;
+sun.shadow.camera.bottom = -21;
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 88;
+sun.shadow.camera.updateProjectionMatrix(); // imprescindible tras cambiar el frustum
+sun.shadow.bias = -0.0012;
+sun.shadow.normalBias = 0.02;
+sun.target.position.set(0, 0, 0);
+scene.add(sun);
+scene.add(sun.target);
+
+const rimLight = new THREE.PointLight(0x5aa8ff, 55, 45, 2);
+rimLight.position.copy(RIM_OFFSET);
+scene.add(rimLight);
+
+const holeLight = new THREE.PointLight(0xffa04a, 12, 9, 2);
+scene.add(holeLight);
+
+/* ------------------------------------------------------- AUDIO (WebAudio) */
+const AudioKit = {
+  ctx: null,
+  ensure() {
+    if (!this.ctx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) this.ctx = new AC();
+    }
+    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+    return this.ctx;
+  },
+  blip({ freq = 440, freq2 = 140, dur = 0.16, gain = 0.22, type = 'triangle' } = {}) {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const t0 = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gainNode = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq2), t0 + dur);
+    gainNode.gain.setValueAtTime(0.0001, t0);
+    gainNode.gain.exponentialRampToValueAtTime(gain, t0 + 0.012);
+    gainNode.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gainNode).connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.03);
+  },
+};
+
+/* ================================================ MÚSICA (viaje tranquilo) */
+/**
+ * Música relajante generada con WebAudio, sin archivos externos:
+ * pads cálidos, bajo redondo y notas de kalimba con reverb, a 64 BPM en Do
+ * mayor. Progresión: C(add9) · G · Am7 · Fmaj7 (dos compases por acorde).
+ */
+const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
+
+const CHORDS = [
+  [60, 64, 67, 74], // C add9
+  [55, 59, 62, 69], // G
+  [57, 60, 64, 67], // Am7
+  [53, 57, 60, 64], // Fmaj7
+];
+const BASSES = [36, 43, 45, 41];
+const MELODY = [
+  [[1.5, 76], [2.4, 79]],
+  [[0.5, 72], [3.0, 79]],
+  [[1.0, 74], [2.2, 71]],
+  [[2.5, 79]],
+  [[0.0, 76], [2.0, 72]],
+  [[1.5, 69], [3.4, 76]],
+  [[0.5, 77], [2.5, 72]],
+  [[1.0, 76], [2.0, 74], [3.4, 72]],
+];
+
+const Music = {
+  ctx: null,
+  out: null,      // mezcla general (se sube y se baja al activar)
+  wet: null,      // envío a la reverb
+  timer: null,
+  nextTime: 0,
+  bar: 0,
+  enabled: true,
+  bpm: 64,
+  built: false,
+  level: 0.26,    // volumen de la música (0-1)
+
+  get barDuration() {
+    return (60 / this.bpm) * 4;
+  },
+
+  /** Crea el grafo de audio una sola vez. */
+  build(ctx) {
+    this.ctx = ctx;
+
+    this.out = ctx.createGain();
+    this.out.gain.value = 0.0001;
+
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -20;
+    comp.knee.value = 26;
+    comp.ratio.value = 3;
+    comp.attack.value = 0.02;
+    comp.release.value = 0.35;
+    this.out.connect(comp).connect(ctx.destination);
+
+    // Reverb artesanal: ruido con caída exponencial (sala grande y suave).
+    const len = Math.floor(ctx.sampleRate * 3.2);
+    const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = ir.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        const k = 1 - i / len;
+        data[i] = (Math.random() * 2 - 1) * Math.pow(k, 2.4);
+      }
+    }
+    const verb = ctx.createConvolver();
+    verb.buffer = ir;
+    const wetGain = ctx.createGain();
+    wetGain.gain.value = 0.5;
+    verb.connect(wetGain).connect(this.out);
+    this.wet = verb;
+
+    this.built = true;
+  },
+
+  /** Pad: acorde sostenido, ataque y caída muy largos. */
+  pad(midi, at, dur, pan) {
+    const ctx = this.ctx;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.linearRampToValueAtTime(0.055, at + 1.6);
+    g.gain.setValueAtTime(0.055, at + dur);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur + 2.6);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1400;
+    lp.Q.value = 0.4;
+
+    const p = ctx.createStereoPanner();
+    p.pan.value = pan;
+
+    g.connect(lp).connect(p).connect(this.out);
+    p.connect(this.wet);
+
+    for (const det of [-5, 5]) {
+      const o = ctx.createOscillator();
+      o.type = 'triangle';
+      o.frequency.value = midiHz(midi);
+      o.detune.value = det;
+      o.connect(g);
+      o.start(at);
+      o.stop(at + dur + 2.8);
+    }
+  },
+
+  /** Bajo redondo y discretito. */
+  bass(midi, at, dur) {
+    const ctx = this.ctx;
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.value = midiHz(midi);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.linearRampToValueAtTime(0.17, at + 0.6);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 260;
+
+    o.connect(g).connect(lp).connect(this.out);
+    o.start(at);
+    o.stop(at + dur + 0.1);
+  },
+
+  /** Kalimba: dos senos con caída corta y algo de aire. */
+  pluck(midi, at, level = 0.12) {
+    const ctx = this.ctx;
+    const f = midiHz(midi);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, at);
+    g.gain.linearRampToValueAtTime(level, at + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, at + 1.4);
+
+    const p = ctx.createStereoPanner();
+    p.pan.value = (Math.random() * 2 - 1) * 0.45;
+    g.connect(p).connect(this.out);
+    p.connect(this.wet);
+
+    const o1 = ctx.createOscillator();
+    o1.type = 'sine';
+    o1.frequency.value = f;
+
+    const o2 = ctx.createOscillator();
+    o2.type = 'triangle';
+    o2.frequency.value = f * 2.01;
+
+    const g2 = ctx.createGain();
+    g2.gain.value = 0.22;
+
+    o1.connect(g);
+    o2.connect(g2).connect(g);
+    for (const o of [o1, o2]) {
+      o.start(at);
+      o.stop(at + 1.5);
+    }
+  },
+
+  /** Agenda un compás: el acorde y el bajo entran cada dos compases. */
+  playBar(index, at) {
+    const beat = 60 / this.bpm;
+    const chord = Math.floor(index / 2) % CHORDS.length;
+
+    if (index % 2 === 0) {
+      CHORDS[chord].forEach((m, k) => {
+        this.pad(m, at, this.barDuration * 2 - 0.8, k % 2 ? 0.4 : -0.4);
+      });
+      this.bass(BASSES[chord], at, this.barDuration * 1.7);
+    }
+
+    for (const [b, m] of MELODY[index] || []) this.pluck(m, at + b * beat);
+  },
+
+  /** Mantiene siempre ~1.6 s de música agendada por delante. */
+  schedule() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const ahead = ctx.currentTime + 1.6;
+    while (this.nextTime < ahead) {
+      this.playBar(this.bar, this.nextTime);
+      this.bar = (this.bar + 1) % MELODY.length;
+      this.nextTime += this.barDuration;
+    }
+  },
+
+  start() {
+    const ctx = AudioKit.ensure();
+    if (!ctx) return;
+    if (!this.built) this.build(ctx);
+
+    this.enabled = true;
+    this.out.gain.cancelScheduledValues(ctx.currentTime);
+    this.out.gain.setTargetAtTime(this.level, ctx.currentTime, 0.9);
+
+    if (!this.timer) {
+      this.bar = 0;
+      this.nextTime = ctx.currentTime + 0.12;
+      this.timer = window.setInterval(() => this.schedule(), 250);
+      this.schedule();
+    }
+    syncMusicButton();
+  },
+
+  stop() {
+    this.enabled = false;
+    if (this.timer) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.ctx && this.out) {
+      const now = this.ctx.currentTime;
+      this.out.gain.cancelScheduledValues(now);
+      this.out.gain.setTargetAtTime(0.0001, now, 0.5);
+    }
+    syncMusicButton();
+  },
+
+  toggle() {
+    if (this.enabled) this.stop();
+    else this.start();
+  },
+
+  /** El navegador exige un gesto: se arranca al primer clic o arrastre. */
+  unlock() {
+    if (this.enabled && !this.timer) this.start();
+  },
+};
+
+/* ============================================================ GEOMETRÍA */
+/**
+ * Construye una cinta horizontal siguiendo la spline.
+ * @param {THREE.Vector3[]} pts  puntos de la línea central
+ * @param {THREE.Vector3[]} nrm  normales laterales (perpendiculares)
+ * @param {number} offset        desplazamiento lateral del centro de la cinta
+ * @param {number} halfWidth     media anchura de la cinta
+ * @param {number} y             altura
+ */
+function ribbonGeometry(pts, nrm, offset, halfWidth, y) {
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const n = nrm[i];
+    const cx = p.x + n.x * offset;
+    const cz = p.z + n.z * offset;
+
+    positions.push(cx + n.x * halfWidth, y, cz + n.z * halfWidth);
+    positions.push(cx - n.x * halfWidth, y, cz - n.z * halfWidth);
+
+    const v = i / (pts.length - 1);
+    uvs.push(0, v, 1, v);
+
+    if (i > 0) {
+      const a = (i - 1) * 2;
+      const b = a + 1;
+      const c = i * 2;
+      const d = c + 1;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Pared lateral con grosor (cara interior, canto superior y cara exterior).
+ * @param {THREE.Vector3[]} pts
+ * @param {THREE.Vector3[]} nrm
+ * @param {number} side  +1 (lado A) o -1 (lado B)
+ */
+function wallGeometry(pts, nrm, side) {
+  const hw = CFG.halfWidth;
+  const h = CFG.wallHeight;
+  const th = CFG.wallThickness;
+  const positions = [];
+  const indices = [];
+
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const n = nrm[i];
+    const ex = p.x + n.x * hw * side;
+    const ez = p.z + n.z * hw * side;
+    const ox = n.x * side * th;
+    const oz = n.z * side * th;
+
+    positions.push(ex, 0, ez);           // 0 · borde interior, abajo
+    positions.push(ex, h, ez);           // 1 · borde interior, arriba
+    positions.push(ex + ox, h, ez + oz); // 2 · exterior, arriba
+    positions.push(ex + ox, 0, ez + oz); // 3 · exterior, abajo
+
+    if (i > 0) {
+      const a = (i - 1) * 4;
+      const b = i * 4;
+      for (let f = 0; f < 3; f++) {
+        indices.push(a + f, b + f, a + f + 1);
+        indices.push(a + f + 1, b + f, b + f + 1);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Textura procedural del asfalto de la pista (líneas laterales y ejes). */
+function trackTexture() {
+  const size = 512;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const ctx = cv.getContext('2d');
+
+  ctx.fillStyle = '#333a47';
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 5200; i++) {
+    const a = Math.random() * 0.05;
+    ctx.fillStyle = `rgba(${Math.random() > 0.5 ? '255,255,255' : '0,0,0'},${a})`;
+    ctx.fillRect(Math.random() * size, Math.random() * size, 3, 3);
+  }
+
+  // líneas continuas en los bordes
+  ctx.fillStyle = 'rgba(233,240,250,0.85)';
+  ctx.fillRect(9, 0, 11, size);
+  ctx.fillRect(size - 20, 0, 11, size);
+
+  // eje discontinuo central
+  ctx.fillStyle = 'rgba(255,207,92,0.8)';
+  for (let y = 0; y < size; y += 74) {
+    ctx.fillRect(size / 2 - 5, y + 16, 10, 40);
+  }
+
+  const tex = new THREE.CanvasTexture(cv);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 26);
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/* ================================================== MATERIALES DE LA PISTA */
+let trackMats = null;
+
+/** Materiales compartidos por todas las pistas (no se recrean al cambiar). */
+function getTrackMaterials() {
+  if (trackMats) return trackMats;
+  trackMats = {
+    road: new THREE.MeshStandardMaterial({
+      map: trackTexture(),
+      roughness: 0.92,
+      metalness: 0.06,
+    }),
+    wall: new THREE.MeshStandardMaterial({
+      color: 0x2b3648,
+      roughness: 0.42,
+      metalness: 0.72,
+      side: THREE.DoubleSide,
+    }),
+    edge: new THREE.MeshStandardMaterial({
+      color: 0x7bd0ff,
+      emissive: 0x2ea8ff,
+      emissiveIntensity: 1.6,
+      roughness: 0.3,
+      metalness: 0.2,
+    }),
+    base: new THREE.MeshStandardMaterial({
+      color: 0x131a27,
+      roughness: 0.85,
+      metalness: 0.25,
+    }),
+    hole: new THREE.MeshStandardMaterial({
+      color: 0x03050a,
+      roughness: 0.95,
+      metalness: 0.0,
+    }),
+    ring: new THREE.MeshStandardMaterial({
+      color: 0x3a2a16,
+      emissive: 0xffa63c,
+      emissiveIntensity: 1.5,
+      roughness: 0.35,
+      metalness: 0.8,
+    }),
+  };
+  return trackMats;
+}
+
+/* --------------------------------------------- TRAZADO: RECTAS Y CURVAS */
+/**
+ * Convierte una lista de tramos en puntos de control para la spline.
+ * Tramo: ['line', longitud]  ó  ['arc', radio, ángulo en rad (+ = derecha)].
+ * El rumbo 0 avanza hacia -Z.
+ */
+function pathControlPoints(segs, step = 2.2, x0 = 0, z0 = 6) {
+  const out = [new THREE.Vector3(x0, 0, z0)];
+  let x = x0;
+  let z = z0;
+  let th = 0;
+
+  for (const seg of segs) {
+    if (seg[0] === 'line') {
+      const len = seg[1];
+      const n = Math.max(1, Math.round(len / step));
+      for (let k = 1; k <= n; k++) {
+        out.push(new THREE.Vector3(
+          x + (Math.sin(th) * len * k) / n,
+          0,
+          z - (Math.cos(th) * len * k) / n
+        ));
+      }
+    } else {
+      const R = seg[1];
+      const ang = seg[2];
+      const sgn = ang >= 0 ? 1 : -1; // el arco avanza en un sentido u otro
+      const n = Math.max(2, Math.round((Math.abs(ang) * R) / step));
+      const cos0 = Math.cos(th);
+      const sin0 = Math.sin(th);
+      for (let k = 1; k <= n; k++) {
+        const tk = th + (ang * k) / n;
+        out.push(new THREE.Vector3(
+          x + sgn * R * (-Math.cos(tk) + cos0),
+          0,
+          z + sgn * R * (-Math.sin(tk) + sin0)
+        ));
+      }
+    }
+
+    const last = out[out.length - 1];
+    x = last.x;
+    z = last.z;
+    if (seg[0] !== 'line') th += seg[2];
+  }
+  return out;
+}
+
+/**
+ * Trazado aleatorio: rectas y curvas encadenadas, sin girar más de 62° respecto
+ * a la salida para que la pista siempre avance "hacia el fondo".
+ * @param {() => number} rand  generador de números en [0,1)
+ * @param {number} target      longitud aproximada del recorrido
+ */
+function randomControlPoints(rand, target = 42) {
+  const pick = (a, b) => a + rand() * (b - a);
+  const limit = THREE.MathUtils.degToRad(62);
+  const segs = [];
+  let th = 0;
+  let length = 0;
+  let curves = 0;
+
+  const lead = pick(5, 6.5); // recta de salida
+  segs.push(['line', lead]);
+  length += lead;
+
+  while (length < target || curves < 3) {
+    const wantsCurve = curves < 2 || rand() < (length < target ? 0.58 : 0.2);
+
+    if (wantsCurve) {
+      const R = pick(4.8, 8);
+      const half = THREE.MathUtils.degToRad(pick(24, 50));
+
+      // sentido de giro que mantenga el rumbo dentro del límite
+      const canLeft = Math.abs(th + half) <= limit;
+      const canRight = Math.abs(th - half) <= limit;
+      let dir;
+      if (canLeft && canRight) dir = rand() < 0.5 ? 1 : -1;
+      else if (canLeft) dir = 1;
+      else if (canRight) dir = -1;
+      else dir = th > 0 ? -1 : 1;
+
+      segs.push(['arc', R, dir * half]);
+      length += R * half;
+      th += dir * half;
+      curves += 1;
+    } else {
+      const len = pick(3.5, 6.5);
+      segs.push(['line', len]);
+      length += len;
+    }
+  }
+
+  segs.push(['line', pick(6.5, 8)]); // recta final para la meta
+  return pathControlPoints(segs, 2.2);
+}
+
+/**
+ * Mide la pista: longitud, radio de curvatura mínimo y separación mínima entre
+ * tramos que no son contiguos. Solo se comparan puntos separados al menos
+ * 1.6 × `needGap` a lo largo de la pista (si no, se mediría la propia pista).
+ */
+function analyzePath(pts, needGap = 4.8) {
+  const N = pts.length - 1;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+
+  let length = 0;
+  for (let i = 1; i <= N; i++) length += pts[i].distanceTo(pts[i - 1]);
+  const ds = length / Math.max(1, N);
+
+  let minR = Infinity;
+  for (let i = 1; i < N; i++) {
+    a.subVectors(pts[i], pts[i - 1]);
+    b.subVectors(pts[i + 1], pts[i]);
+    const ang = a.angleTo(b);
+    if (ang > 1e-6) minR = Math.min(minR, ds / ang);
+  }
+
+  const skip = Math.max(8, Math.ceil((needGap * 1.6) / Math.max(1e-6, ds)));
+  let minGap = Infinity;
+  for (let i = 0; i <= N; i += 4) {
+    for (let j = i + skip; j <= N; j += 4) {
+      const d = pts[i].distanceTo(pts[j]);
+      if (d < minGap) minGap = d;
+    }
+  }
+  return { length, minR, minGap };
+}
+
+/* ============================================================== LA PISTA */
+function buildTrack() {
+  const RULES = { minRadius: 3.1, minGap: 4.8, minLength: 44, maxLength: 62 };
+  let pts = null;
+  let curve = null;
+
+  // Prueba trazados aleatorios hasta que uno cumpla las reglas.
+  for (let attempt = 0; attempt < 60 && !pts; attempt++) {
+    const c = new THREE.CatmullRomCurve3(
+      randomControlPoints(Math.random),
+      false,
+      'catmullrom',
+      0.5
+    );
+    const p = c.getSpacedPoints(CFG.samples);
+    const info = analyzePath(p, RULES.minGap);
+    if (
+      info.minR >= RULES.minRadius &&
+      info.minGap >= RULES.minGap &&
+      info.length >= RULES.minLength &&
+      info.length <= RULES.maxLength
+    ) {
+      pts = p;
+      curve = c;
+    }
+  }
+
+  // Reserva: trazado fijo suave, siempre válido.
+  if (!pts) {
+    curve = new THREE.CatmullRomCurve3(
+      pathControlPoints([
+        ['line', 6],
+        ['arc', 6, 0.7],
+        ['line', 9],
+        ['arc', 6, -1.4],
+        ['line', 9],
+        ['arc', 6, 0.7],
+        ['line', 9],
+      ]),
+      false,
+      'catmullrom',
+      0.5
+    );
+    pts = curve.getSpacedPoints(CFG.samples);
+  }
+
+  const N = CFG.samples;
+  const tan = [];
+  const nrm = [];
+
+  for (let i = 0; i <= N; i++) {
+    const a = pts[Math.max(0, i - 1)];
+    const b = pts[Math.min(N, i + 1)];
+    const t = new THREE.Vector3(b.x - a.x, 0, b.z - a.z).normalize();
+    tan.push(t);
+    nrm.push(new THREE.Vector3(-t.z, 0, t.x)); // perpendicular en el plano XZ
+  }
+
+  const group = new THREE.Group();
+  scene.add(group);
+
+  const M = getTrackMaterials();
+
+  // Plataforma bajo la pista (da sensación de tablero)
+  const base = new THREE.Mesh(
+    ribbonGeometry(pts, nrm, 0, CFG.halfWidth + 0.5, -0.16),
+    M.base
+  );
+  base.receiveShadow = true;
+  group.add(base);
+
+  // Superficie de juego
+  const road = new THREE.Mesh(ribbonGeometry(pts, nrm, 0, CFG.halfWidth, 0), M.road);
+  road.receiveShadow = true;
+  group.add(road);
+
+  // Paredes laterales
+  for (const side of [1, -1]) {
+    const wall = new THREE.Mesh(wallGeometry(pts, nrm, side), M.wall);
+    wall.castShadow = true;
+    wall.receiveShadow = true;
+    group.add(wall);
+
+    // filo luminoso en el remate superior
+    const top = new THREE.Mesh(
+      ribbonGeometry(
+        pts,
+        nrm,
+        side * (CFG.halfWidth + CFG.wallThickness * 0.5),
+        CFG.wallThickness * 0.55,
+        CFG.wallHeight + 0.004
+      ),
+      M.edge
+    );
+    group.add(top);
+  }
+
+  // Tapas de inicio y final
+  for (const idx of [0, N]) {
+    const cap = new THREE.Mesh(
+      new THREE.BoxGeometry(
+        (CFG.halfWidth + CFG.wallThickness) * 2,
+        CFG.wallHeight,
+        CFG.wallThickness * 1.4
+      ),
+      M.wall
+    );
+    cap.position.set(pts[idx].x, CFG.wallHeight / 2, pts[idx].z);
+    cap.rotation.y = Math.atan2(tan[idx].x, tan[idx].z);
+    cap.castShadow = true;
+    cap.receiveShadow = true;
+    group.add(cap);
+  }
+
+  /* ------------------------------------------------------------- META */
+  const holeIdx = N - CFG.holeOffset;
+  const holePos = pts[holeIdx].clone();
+
+  const matHole = M.hole;
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(CFG.holeRadius, 48), matHole);
+  disc.rotation.x = -Math.PI / 2;
+  disc.position.set(holePos.x, 0.014, holePos.z);
+  group.add(disc);
+
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(CFG.holeRadius + 0.02, 0.05, 12, 56),
+    M.ring
+  );
+  ring.rotation.x = Math.PI / 2;
+  ring.position.set(holePos.x, 0.03, holePos.z);
+  group.add(ring);
+
+  holeLight.position.set(holePos.x, 1.1, holePos.z);
+
+  return { pts, tan, nrm, N, holePos, holeIdx, ring, curve, group };
+}
+
+/** Libera la geometría de la pista anterior (los materiales se reutilizan). */
+function disposeTrack(tr) {
+  if (!tr || !tr.group) return;
+  scene.remove(tr.group);
+  tr.group.traverse((obj) => {
+    if (obj.isMesh) obj.geometry.dispose();
+  });
+}
+
+/** Pista nueva con trazado aleatorio. */
+function newTrack() {
+  disposeTrack(TRACK);
+  TRACK = buildTrack();
+}
+
+// La pista se crea al empezar la partida (resetGame), así cada partida es nueva.
+let TRACK = null;
+
+/* --------------------------------------------------------- SUELO LEJANO */
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(220, 220),
+  new THREE.MeshStandardMaterial({ color: 0x0a0e16, roughness: 1, metalness: 0 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = -0.32;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const grid = new THREE.GridHelper(140, 70, 0x17253b, 0x111c2c);
+grid.position.y = -0.24;
+scene.add(grid);
+
+/* ================================================================ LA CHAPA */
+function createChapa() {
+  const g = new THREE.Group();
+  const R = CFG.chapaRadius;
+  const H = CFG.chapaHeight;
+
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(R, R * 0.93, H, 40, 1),
+    new THREE.MeshStandardMaterial({
+      color: 0xdd4636,
+      metalness: 0.86,
+      roughness: 0.32,
+      emissive: 0x2a0603,
+      emissiveIntensity: 0.7,
+    })
+  );
+  body.castShadow = true;
+  body.receiveShadow = true;
+  g.add(body);
+
+  // borde rizado del tapón
+  const rim = new THREE.Mesh(
+    new THREE.TorusGeometry(R * 0.95, 0.032, 10, 40),
+    new THREE.MeshStandardMaterial({ color: 0xf2f6ff, metalness: 0.95, roughness: 0.2 })
+  );
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = H * 0.5 - 0.008;
+  rim.castShadow = true;
+  g.add(rim);
+
+  // cara superior
+  const top = new THREE.Mesh(
+    new THREE.CircleGeometry(R * 0.8, 40),
+    new THREE.MeshStandardMaterial({
+      color: 0x1b2433,
+      metalness: 0.65,
+      roughness: 0.34,
+      emissive: 0x0a1420,
+      emissiveIntensity: 0.6,
+    })
+  );
+  top.rotation.x = -Math.PI / 2;
+  top.position.y = H * 0.5 + 0.002;
+  g.add(top);
+
+  // detalle dorado
+  const mark = new THREE.Mesh(
+    new THREE.RingGeometry(R * 0.28, R * 0.38, 28),
+    new THREE.MeshStandardMaterial({
+      color: 0xffd76a,
+      emissive: 0xffab20,
+      emissiveIntensity: 1.3,
+      metalness: 0.7,
+      roughness: 0.28,
+    })
+  );
+  mark.rotation.x = -Math.PI / 2;
+  mark.position.y = H * 0.5 + 0.004;
+  g.add(mark);
+
+  return g;
+}
+
+const chapa = createChapa();
+chapa.position.set(0, CFG.chapaHeight / 2, 0);
+scene.add(chapa);
+
+/* ================================================================ LA FLECHA */
+function createArrow() {
+  const group = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x58e08a,
+    emissive: 0x2fa85a,
+    emissiveIntensity: 1.5,
+    roughness: 0.3,
+    metalness: 0.2,
+  });
+
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 1, 14), mat);
+  shaft.rotation.x = Math.PI / 2;
+
+  const head = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.44, 18), mat);
+  head.rotation.x = Math.PI / 2;
+
+  group.add(shaft, head);
+  group.visible = false;
+  scene.add(group);
+
+  return { group, shaft, head, mat, headLength: 0.44 };
+}
+
+const arrow = createArrow();
+
+/* ================================================================= ESTADO */
+const state = {
+  pos: new THREE.Vector3(),
+  vel: new THREE.Vector3(),
+  nearest: CFG.startIndex,
+  shots: 0,
+  phase: 'aim', // 'aim' | 'moving' | 'sinking' | 'won'
+  sinkT: 0,
+  best: 0,
+};
+
+const camLook = new THREE.Vector3();
+
+function cameraTargets() {
+  const i = clamp(state.nearest, 0, TRACK.N);
+  const t = TRACK.tan[i];
+  const pos = new THREE.Vector3(
+    state.pos.x - t.x * 6.4,
+    9.4,
+    state.pos.z - t.z * 6.4
+  );
+  const look = new THREE.Vector3(
+    state.pos.x + t.x * 3.4,
+    0.35,
+    state.pos.z + t.z * 3.4
+  );
+  return { pos, look };
+}
+
+function snapCamera() {
+  const { pos, look } = cameraTargets();
+  camera.position.copy(pos);
+  camLook.copy(look);
+  camera.lookAt(camLook);
+}
+
+function updateCamera(dt) {
+  const { pos, look } = cameraTargets();
+  const k = 1 - Math.exp(-4.2 * dt);
+  camera.position.lerp(pos, k);
+  camLook.lerp(look, k);
+  camera.lookAt(camLook);
+}
+
+/* ================================================================= ENTRADA */
+const raycaster = new THREE.Raycaster();
+const aimPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -CFG.chapaHeight * 0.5);
+const ndc = new THREE.Vector2();
+const hitPoint = new THREE.Vector3();
+
+const drag = {
+  active: false,
+  start: new THREE.Vector3(),
+  current: new THREE.Vector3(),
+  dir: new THREE.Vector3(0, 0, -1),
+  force: 0,
+  pointerId: null,
+};
+
+/** Convierte la posición del puntero en un punto del plano de juego (y≈0). */
+function pointerToWorld(ev) {
+  const rect = canvas.getBoundingClientRect();
+  ndc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+  ndc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(ndc, camera);
+  return raycaster.ray.intersectPlane(aimPlane, hitPoint) ? hitPoint : null;
+}
+
+/** Coloca la flecha según dirección y fuerza (0..1). */
+function updateArrowVisual(dir, force) {
+  const length = 0.9 + force * 3.4;
+  arrow.shaft.scale.y = length;
+  arrow.shaft.position.z = length * 0.5;
+  arrow.head.position.z = length + arrow.headLength * 0.5;
+
+  const y = CFG.chapaHeight * 0.75;
+  arrow.group.position.set(state.pos.x, y, state.pos.z);
+  arrow.group.lookAt(state.pos.x + dir.x, y, state.pos.z + dir.z);
+
+  const hue = THREE.MathUtils.lerp(0.34, 0.0, force);
+  arrow.mat.color.setHSL(hue, 0.85, 0.56);
+  arrow.mat.emissive.setHSL(hue, 0.9, 0.36);
+  arrow.mat.emissiveIntensity = 1.0 + force * 1.6;
+  arrow.group.visible = true;
+}
+
+function beginDrag(ev) {
+  if (state.phase !== 'aim') return;
+  const p = pointerToWorld(ev);
+  if (!p) return;
+
+  AudioKit.ensure();
+  Music.unlock();
+
+  drag.active = true;
+  drag.start.set(p.x, 0, p.z);
+  drag.current.set(p.x, 0, p.z);
+  drag.force = 0;
+  drag.pointerId = ev.pointerId;
+  const t = TRACK.tan[state.nearest];
+  drag.dir.set(t.x, 0, t.z);
+
+  if (canvas.setPointerCapture) {
+    try {
+      canvas.setPointerCapture(ev.pointerId);
+    } catch (err) {
+      void err;
+    }
+  }
+  canvas.style.cursor = 'grabbing';
+}
+
+function moveDrag(ev) {
+  if (!drag.active) return;
+  const p = pointerToWorld(ev);
+  if (!p) return;
+
+  drag.current.set(p.x, 0, p.z);
+  const dx = drag.current.x - drag.start.x;
+  const dz = drag.current.z - drag.start.z;
+  const len = Math.hypot(dx, dz);
+
+  drag.force = clamp(len / CFG.maxDrag, 0, 1);
+  if (len > 1e-4) drag.dir.set(dx / len, 0, dz / len);
+
+  if (drag.force > 0.02) {
+    updateArrowVisual(drag.dir, drag.force);
+    elPower.classList.add('is-on');
+    elPowerFill.style.width = `${(drag.force * 100).toFixed(1)}%`;
+  } else {
+    arrow.group.visible = false;
+    elPower.classList.remove('is-on');
+  }
+}
+
+function endDrag() {
+  if (!drag.active) return;
+  drag.active = false;
+  canvas.style.cursor = 'crosshair';
+  arrow.group.visible = false;
+  elPower.classList.remove('is-on');
+  elPowerFill.style.width = '0%';
+
+  if (state.phase === 'aim' && drag.force > 0.06) {
+    shoot(drag.dir, drag.force);
+  }
+  drag.force = 0;
+}
+
+canvas.addEventListener('pointerdown', (ev) => {
+  ev.preventDefault();
+  beginDrag(ev);
+});
+canvas.addEventListener('pointermove', moveDrag);
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+window.addEventListener('pointerup', endDrag);
+
+/* ==================================================================== TIRO */
+function shoot(dir, force) {
+  const speed = CFG.minSpeed + (CFG.maxSpeed - CFG.minSpeed) * force;
+  state.vel.set(dir.x * speed, 0, dir.z * speed);
+  state.phase = 'moving';
+  state.shots += 1;
+  elShots.textContent = String(state.shots);
+  elHint.classList.add('is-hidden');
+
+  AudioKit.blip({
+    freq: 360 + force * 340,
+    freq2: 110,
+    dur: 0.15,
+    gain: 0.2,
+    type: 'triangle',
+  });
+}
+
+/* ============================================================ PRESENTACIÓN */
+function syncChapaMesh() {
+  chapa.position.x = state.pos.x;
+  chapa.position.z = state.pos.z;
+  if (state.phase !== 'sinking' && state.phase !== 'won') {
+    chapa.position.y = CFG.chapaHeight / 2;
+  }
+}
+
+/** Animación de caída dentro del agujero. */
+function updateSink(dt) {
+  state.sinkT = Math.min(1, state.sinkT + dt / 0.7);
+  const t = state.sinkT;
+
+  chapa.position.y = CFG.chapaHeight / 2 - t * t * 1.5;
+  chapa.rotation.y += dt * 6;
+  chapa.scale.setScalar(1 - 0.22 * t);
+
+  if (t >= 1) {
+    winGame();
+  }
+}
+
+function winGame() {
+  if (state.phase === 'won') return;
+  state.phase = 'won';
+  chapa.visible = false;
+
+  if (!state.best || state.shots < state.best) {
+    state.best = state.shots;
+    try {
+      localStorage.setItem('chapas3d.best', String(state.shots));
+    } catch (err) {
+      void err;
+    }
+  }
+  elBest.textContent = String(state.best);
+  elWinShots.textContent = String(state.shots);
+  elWin.hidden = false;
+
+  AudioKit.blip({ freq: 700, freq2: 980, dur: 0.22, gain: 0.16, type: 'sine' });
+  window.setTimeout(() => {
+    AudioKit.blip({ freq: 980, freq2: 1340, dur: 0.34, gain: 0.14, type: 'sine' });
+  }, 150);
+}
+
+function resetGame() {
+  newTrack(); // trazado aleatorio nuevo en cada partida
+
+  state.pos.copy(TRACK.pts[CFG.startIndex]);
+  state.pos.y = 0;
+  state.vel.set(0, 0, 0);
+  state.nearest = CFG.startIndex;
+  state.shots = 0;
+  state.phase = 'aim';
+  state.sinkT = 0;
+
+  drag.active = false;
+  drag.force = 0;
+  arrow.group.visible = false;
+  elPower.classList.remove('is-on');
+  elPowerFill.style.width = '0%';
+  elShots.textContent = '0';
+  elWin.hidden = true;
+  elHint.classList.remove('is-hidden');
+
+  chapa.visible = true;
+  chapa.scale.setScalar(1);
+  chapa.rotation.set(0, 0, 0);
+  syncChapaMesh();
+  snapCamera();
+}
+
+/* ================================================================== BUCLE */
+const clock = new THREE.Clock();
+
+function tick() {
+  const dt = Math.min(0.05, clock.getDelta());
+
+  if (state.phase === 'moving') {
+    stepPhysics(dt);
+    chapa.rotation.y += Math.hypot(state.vel.x, state.vel.z) * dt * 1.2;
+  }
+  if (state.phase === 'sinking') {
+    updateSink(dt);
+  }
+
+  syncChapaMesh();
+  updateCamera(dt);
+
+  // la luz principal y el contraluz siguen a la chapa (pista larga y aleatoria)
+  sun.target.position.set(state.pos.x, 0, state.pos.z - 5);
+  sun.position.copy(sun.target.position).add(SUN_OFFSET);
+  rimLight.position.set(
+    state.pos.x + RIM_OFFSET.x,
+    RIM_OFFSET.y,
+    state.pos.z + RIM_OFFSET.z
+  );
+
+  // pulso del aro de la meta
+  const t = clock.getElapsedTime();
+  TRACK.ring.material.emissiveIntensity = 1.25 + Math.sin(t * 3.4) * 0.45;
+  holeLight.intensity = 10 + Math.sin(t * 3.4) * 3;
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(tick);
+}
+
+/* =================================================================== EVENTOS */
+elReset.addEventListener('click', () => {
+  AudioKit.ensure();
+  Music.unlock();
+  resetGame();
+});
+
+elAgain.addEventListener('click', () => {
+  AudioKit.ensure();
+  Music.unlock();
+  resetGame();
+});
+
+elMusic.addEventListener('click', () => {
+  AudioKit.ensure();
+  // si aún no estaba sonando (el navegador espera a un gesto), la enciende
+  if (Music.timer) Music.stop();
+  else Music.start();
+});
+
+/** Pinta el botón de música y recuerda la preferencia. */
+function syncMusicButton() {
+  if (!elMusic) return;
+  elMusic.classList.toggle('is-off', !Music.enabled);
+  elMusic.setAttribute('aria-pressed', String(Music.enabled));
+  elMusic.title = Music.enabled ? 'Música: sí' : 'Música: no';
+  try {
+    window.localStorage.setItem('chapas3d.music', Music.enabled ? 'on' : 'off');
+  } catch (err) {
+    void err;
+  }
+}
+
+function onResize() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  camera.aspect = w / Math.max(1, h);
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(w, h, false);
+}
+
+window.addEventListener('resize', onResize);
+
+/* ===================================================================== INICIO */
+try {
+  const stored = window.localStorage.getItem('chapas3d.best');
+  if (stored) {
+    state.best = Number(stored) || 0;
+    elBest.textContent = state.best ? String(state.best) : '—';
+  }
+} catch (err) {
+  void err;
+}
+
+try {
+  if (window.localStorage.getItem('chapas3d.music') === 'off') Music.enabled = false;
+} catch (err) {
+  void err;
+}
+syncMusicButton();
+
+resetGame();
+onResize();
+requestAnimationFrame(tick);
+
+/** Muestra más cercana buscando alrededor del último índice conocido. */
+function nearestIndex(x, z, hint) {
+  let best = hint;
+  let bestD = Infinity;
+  const from = Math.max(0, hint - 60);
+  const to = Math.min(TRACK.N, hint + 60);
+  for (let i = from; i <= to; i++) {
+    const p = TRACK.pts[i];
+    const dx = x - p.x;
+    const dz = z - p.z;
+    const d = dx * dx + dz * dz;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/** Muestra más cercana recorriendo toda la pista. */
+function nearestIndexGlobal(x, z) {
+  let best = 0;
+  let bestD = Infinity;
+  for (let i = 0; i <= TRACK.N; i++) {
+    const p = TRACK.pts[i];
+    const dx = x - p.x;
+    const dz = z - p.z;
+    const d = dx * dx + dz * dz;
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/** Colisiones con las paredes laterales y con las tapas de los extremos. */
+function resolveWalls() {
+  const p = state.pos;
+  state.nearest = nearestIndex(p.x, p.z, state.nearest);
+  const i = state.nearest;
+  const c = TRACK.pts[i];
+  const n = TRACK.nrm[i];
+
+  // --- paredes laterales ---
+  const limit = CFG.halfWidth - CFG.chapaRadius - CFG.wallGap;
+  const lateral = (p.x - c.x) * n.x + (p.z - c.z) * n.z;
+
+  if (Math.abs(lateral) > limit) {
+    const sign = lateral > 0 ? 1 : -1;
+    const nx = n.x * sign;
+    const nz = n.z * sign;
+    const excess = Math.abs(lateral) - limit;
+    p.x -= nx * excess;
+    p.z -= nz * excess;
+
+    const vn = state.vel.x * nx + state.vel.z * nz;
+    if (vn > 0) {
+      state.vel.x -= nx * vn * (1 + CFG.restitution);
+      state.vel.z -= nz * vn * (1 + CFG.restitution);
+      if (vn > 1.4) {
+        AudioKit.blip({ freq: 210, freq2: 90, dur: 0.07, gain: 0.05, type: 'square' });
+      }
+    }
+  }
+
+  // --- tapas de inicio y final ---
+  const capGap = CFG.chapaRadius + CFG.wallThickness * 0.7;
+
+  if (i <= 2) {
+    const t = TRACK.tan[0];
+    const s = TRACK.pts[0];
+    const d = (p.x - s.x) * t.x + (p.z - s.z) * t.z;
+    if (d < capGap) {
+      p.x += t.x * (capGap - d);
+      p.z += t.z * (capGap - d);
+      const vn = state.vel.x * t.x + state.vel.z * t.z;
+      if (vn < 0) {
+        state.vel.x -= t.x * vn * (1 + CFG.restitution);
+        state.vel.z -= t.z * vn * (1 + CFG.restitution);
+      }
+    }
+  }
+
+  if (i >= TRACK.N - 2) {
+    const t = TRACK.tan[TRACK.N];
+    const e = TRACK.pts[TRACK.N];
+    const d = (p.x - e.x) * t.x + (p.z - e.z) * t.z;
+    if (d > -capGap) {
+      p.x -= t.x * (d + capGap);
+      p.z -= t.z * (d + capGap);
+      const vn = state.vel.x * t.x + state.vel.z * t.z;
+      if (vn > 0) {
+        state.vel.x -= t.x * vn * (1 + CFG.restitution);
+        state.vel.z -= t.z * vn * (1 + CFG.restitution);
+      }
+    }
+  }
+}
+
+/** ¿Ha entrado la chapa en el agujero? */
+function checkHole() {
+  const dx = state.pos.x - TRACK.holePos.x;
+  const dz = state.pos.z - TRACK.holePos.z;
+  const dist = Math.hypot(dx, dz);
+  const speed = Math.hypot(state.vel.x, state.vel.z);
+
+  if (dist < CFG.holeRadius - 0.14 && speed < 9.5) {
+    state.phase = 'sinking';
+    state.sinkT = 0;
+    state.vel.set(0, 0, 0);
+    AudioKit.blip({ freq: 480, freq2: 70, dur: 0.55, gain: 0.22, type: 'sine' });
+  }
+}
+
+/** Un paso de simulación con subpasos fijos para no atravesar paredes. */
+function stepPhysics(dt) {
+  const h = 1 / 240;
+  let remaining = dt;
+  let guard = 0;
+
+  while (remaining > 0 && guard++ < 40) {
+    const step = Math.min(h, remaining);
+    remaining -= step;
+
+    const speed = Math.hypot(state.vel.x, state.vel.z);
+    if (speed > 0) {
+      const next = Math.max(0, speed - CFG.friction * step);
+      if (next <= 0) {
+        state.vel.set(0, 0, 0);
+      } else {
+        const k = next / speed;
+        state.vel.x *= k;
+        state.vel.z *= k;
+      }
+    }
+
+    state.pos.x += state.vel.x * step;
+    state.pos.z += state.vel.z * step;
+    resolveWalls();
+  }
+
+  if (Math.hypot(state.vel.x, state.vel.z) < 0.06) {
+    state.vel.set(0, 0, 0);
+    state.nearest = nearestIndexGlobal(state.pos.x, state.pos.z);
+    state.phase = 'aim';
+  }
+
+  checkHole();
+}
+  </script>
+</body>
+</html>
