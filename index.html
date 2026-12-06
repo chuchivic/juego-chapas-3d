@@ -323,11 +323,7 @@ if (typeof window !== 'undefined' && window.speechSynthesis) {
   window.speechSynthesis.addEventListener?.('voiceschanged', () => Voice.refresh());
 }
 
-function cheerShout() {
-  // Refuerzo sintetizado ascendente (alegría) + la voz diciendo "¡Llujuuu!".
-  AudioKit.cheer({ gain: CFG.cheerGain * 0.7 });
-  Voice.shout();
-}
+/* El grito "¡yuhuuu!" está desactivado a petición; el resto de sonidos se mantiene. */
 
 /* ================================================ MÚSICA (viaje tranquilo) */
 const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
@@ -2202,7 +2198,6 @@ function resolvePotholes() {
     state.bumpTilt.set((Math.random() * 2 - 1) * 0.5, (Math.random() * 2 - 1) * 0.5);
 
     AudioKit.blip({ freq: 210, freq2: 560, dur: 0.16, gain: 0.15, type: 'triangle' });
-    cheerShout();
   }
 }
 
@@ -2238,7 +2233,6 @@ function resolveRamps() {
       state.bump = 1;
       state.bumpTilt.set((Math.random() * 2 - 1) * 0.4, (Math.random() * 2 - 1) * 0.4);
       AudioKit.blip({ freq: 260, freq2: 620, dur: 0.18, gain: 0.16, type: 'triangle' });
-      cheerShout();
     }
   }
 }
