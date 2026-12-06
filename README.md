@@ -36,9 +36,13 @@ nueva en cada partida**, mientras suena una **música ambiental relajante** de f
   en pantalla siempre es "hacia delante"** por la pista.
 * Los rebotes en las paredes frenan la chapa (restitución 0,55) y la pista tiene rozamiento:
   no se llega a la meta en un solo tiro.
-* El juego tiene **"jugo"** para que todo se sienta vivo: **chispas** al rebotar contra los muros,
-  **polvo** y un **anillo** al aterrizar, **destellos dorados** al coronar un resalte, **estela de
-  velocidad** y la chapa se **aplasta y estira** (squash & stretch) en impactos y aterrizajes.
+* El juego tiene **"jugo"** para que todo se sienta vivo: **chispas** que nacen blancas y mueren
+  rojizas al rebotar contra los muros, **polvo** suave (sin brillo) y un **anillo** orientado a la
+  superficie al aterrizar, **destellos dorados** al coronar un resalte, **estela estirada** que deja
+  rastro en la dirección del movimiento, **estela de aire en las curvas peraltadas**, **ráfaga de
+  viento** al salir de una rampa, **motas ambientales** flotando alrededor, **destello** al entrar en
+  la meta y **lluvia dorada** en la victoria; además la chapa se **aplasta y estira** (squash &
+  stretch) en impactos y aterrizajes.
 * La **cámara es dinámica**: el campo de visión se abre con la velocidad y durante los saltos,
   tiembla en los golpes fuertes y hace **cámara lenta** al hundirse en el agujero y en la victoria.
 * Al ganar cae **confetti** y suena una **fanfarria**; además hay sonido de **rodadura** que sube con
@@ -103,7 +107,7 @@ Dentro del `<script>` de `index.html`:
 | `resolveRamps()` | Rampas de salto: lanzan la chapa muy alto al entrar con velocidad |
 | `terrainLiftAt()` / `surfaceHeightAt()` | Altura del terreno y de la superficie (elevación + peralte + resaltes) |
 | `AudioKit` / `Voice` | Efectos del tiro, música y el grito "¡iuhuuu!" (voz del sistema o sintetizada) |
-| `FX` | Partículas por puntos (chispas, polvo, dorado, estela) y anillos de onda expansiva |
+| `FX` | Partículas en dos pools (aditivo para chispas/dorado/estela y alpha para polvo), tamaño y alfa por partícula, colisión con el suelo, calidad global y anillos de onda |
 | `Confetti` | Confetti 2D del canvas de victoria |
 | `containChapa()` | Red de seguridad: devuelve la chapa al recorrido en cada frame |
 | `stepPhysics()` | Rozamiento + integración con subpasos de 1/240 s |
@@ -167,6 +171,8 @@ Para la música, en `Music`:
 Para el jugo y la sensación (también en `CFG`):
 
 * `fxPool` / `fxSparks` / `fxDust` / `fxGold` → partículas simultáneas máximas y cantidad por efecto.
+* `fxQuality` → `'auto'` (táctil = ligero, escritorio = completo), `'low'`, `'medium'` o `'high'`: escala el pool y las cantidades por efecto.
+* `fxAmbient` / `fxAmbientRadius` → motas de polvo flotante por segundo y radio alrededor de la chapa (0 = sin motas).
 * `trailSpeed` / `trailPerSec` → a partir de qué velocidad sale estela y cuántas partículas/s.
 * `camFovBase` / `camFovSpeed` / `camFovHop` → FOV en reposo, con la velocidad y durante un salto.
 * `shakeWall` / `shakeLand` → intensidad del temblor de cámara en golpes de muro y aterrizajes.

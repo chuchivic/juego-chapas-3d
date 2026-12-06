@@ -104,6 +104,9 @@ const CFG = {
 
   /* --- Jugo y sensación (FX) --- */
   fxPool: 320,             // partículas simultáneas como máximo
+  fxQuality: 'auto',       // 'auto' | 'low' | 'medium' | 'high'
+  fxAmbient: 3,            // motas ambientales por segundo (0 = ninguna)
+  fxAmbientRadius: 6,      // radio alrededor de la chapa para las motas
   fxSparks: 10,            // chispas al rebotar contra un muro
   fxDust: 14,              // polvo al aterrizar
   fxGold: 16,              // destello dorado al coronar un resalte
@@ -1940,54 +1943,92 @@ const arrow = createArrow();
 
 /* =========================================================== FX (partículas) */
 /**
- * Sistema de partículas por puntos (pool) + anillos de onda reutilizados.
- * Un solo THREE.Points para todo: barato y fácil de controlar. Cada partícula
- * guarda posición, velocidad, vida, color y gravedad.
+ * Sistema de partículas por puntos con dos pools independientes:
+ *   · pool "add"  → chispas, destellos dorados y estela (brillan, aditivo).
+ *   · pool "dust" → polvo (mezcla normal, sin brillo).
+ * Cada pool usa un ShaderMaterial propio que da TAMAÑO y ALFA por partícula
+ * (antes el tamaño era global y compartido, lo que encogía efectos ya vivos),
+ * un sprite radial suave y encogimiento del tamaño a lo largo de la vida.
+ * Los anillos de onda se siguen reutilizando desde un pequeño pool.
  */
+
+const FX_VERT = `
+  attribute float aSize;
+  attribute vec3 aColor;
+  attribute float aAlpha;
+  uniform float uScale;
+  varying vec3 vColor;
+  varying float vAlpha;
+
+  void main() {
+    vColor = aColor;
+    vAlpha = aAlpha;
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    gl_PointSize = aSize * uScale / max(0.001, -mv.z);
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+
+const FX_FRAG = `
+  uniform sampler2D uMap;
+  varying vec3 vColor;
+  varying float vAlpha;
+
+  void main() {
+    vec4 tex = texture2D(uMap, gl_PointCoord);
+    float a = tex.a * vAlpha;
+    if (a < 0.01) discard;
+    gl_FragColor = vec4(vColor, a);
+  }
+`;
+
+/** Textura de sprite suave (degradado radial) compartida por los pools. */
+function makeParticleSprite() {
+  const size = 64;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.35, 'rgba(255,255,255,0.85)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2);
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 const FX = {
-  max: CFG.fxPool,
-  points: null,
-  geo: null,
-  pos: null,
-  col: null,
-  vel: [],
-  life: [],
-  grav: [],
-  baseCol: [],
+  maxAdd: CFG.fxPool,
+  maxDust: Math.round(CFG.fxPool * 0.55),
+  sprite: null,
+  pools: null,
   rings: [],
   ringCursor: 0,
   skidAcc: 0,
   trailAcc: 0,
+  _tmpColor: null,
+  _ringUp: new THREE.Vector3(0, 0, 1),
+  _ringNormal: new THREE.Vector3(),
+  factor: 1,
+  ambientAcc: 0,
+  airAcc: 0,
 
   init() {
-    // En pantallas táctiles se reduce el pool para mantener 60 fps.
-    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
-      this.max = 180;
-    }
-    this.geo = new THREE.BufferGeometry();
-    this.pos = new Float32Array(this.max * 3);
-    this.col = new Float32Array(this.max * 3);
-    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
-    this.geo.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
-    const mat = new THREE.PointsMaterial({
-      size: 0.16,
-      vertexColors: true,
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      sizeAttenuation: true,
-    });
-    this.points = new THREE.Points(this.geo, mat);
-    this.points.frustumCulled = false;
-    this.points.renderOrder = 50;
-    scene.add(this.points);
-    for (let i = 0; i < this.max; i++) {
-      this.vel.push(new THREE.Vector3());
-      this.life.push(0);
-      this.grav.push(0);
-      this.baseCol.push(new THREE.Color());
-      this.pos[i * 3 + 1] = -999;
-    }
+    const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    this.factor = this.qualityFactor(coarse);
+    this.maxAdd = Math.max(60, Math.round(CFG.fxPool * this.factor));
+    this.maxDust = Math.max(30, Math.round(CFG.fxPool * 0.55 * this.factor));
+    this.sprite = makeParticleSprite();
+    this.pools = {
+      add: this.createPool(this.maxAdd, THREE.AdditiveBlending, 50),
+      dust: this.createPool(this.maxDust, THREE.NormalBlending, 49),
+    };
+
     for (let i = 0; i < 10; i++) {
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(0.34, 0.46, 40),
@@ -2001,48 +2042,380 @@ const FX = {
       );
       ring.rotation.x = -Math.PI / 2;
       ring.visible = false;
+      ring.renderOrder = 48;
       scene.add(ring);
       this.rings.push(ring);
     }
   },
 
-  spawn({ x, y, z, count = 1, color = 0xffffff, speed = 2, spread = 1, gravity = 0, life = 0.5, size = 0.16, up = 0 }) {
+  /** Factor global de calidad que escala el pool y las cantidades por efecto. */
+  qualityFactor(coarse) {
+    const q = CFG.fxQuality;
+    if (q === 'low') return 0.5;
+    if (q === 'high') return 1.4;
+    if (q === 'medium') return 1;
+    return coarse ? 0.55 : 1; // 'auto'
+  },
+
+  /** Crea un pool de puntos con atributos por partícula (tamaño, color, alfa). */
+  createPool(max, blending, renderOrder) {
+    const geo = new THREE.BufferGeometry();
+    const position = new Float32Array(max * 3);
+    const aColor = new Float32Array(max * 3);
+    const aSize = new Float32Array(max);
+    const aAlpha = new Float32Array(max);
+    for (let i = 0; i < max; i++) position[i * 3 + 1] = -999;
+
+    const posAttr = new THREE.BufferAttribute(position, 3).setUsage(THREE.DynamicDrawUsage);
+    const colAttr = new THREE.BufferAttribute(aColor, 3).setUsage(THREE.DynamicDrawUsage);
+    const sizeAttr = new THREE.BufferAttribute(aSize, 1).setUsage(THREE.DynamicDrawUsage);
+    const alphaAttr = new THREE.BufferAttribute(aAlpha, 1).setUsage(THREE.DynamicDrawUsage);
+
+    geo.setAttribute('position', posAttr);
+    geo.setAttribute('aColor', colAttr);
+    geo.setAttribute('aSize', sizeAttr);
+    geo.setAttribute('aAlpha', alphaAttr);
+
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        uMap: { value: this.sprite },
+        uScale: { value: window.innerHeight * 0.5 },
+      },
+      vertexShader: FX_VERT,
+      fragmentShader: FX_FRAG,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      blending,
+    });
+
+    const points = new THREE.Points(geo, material);
+    points.frustumCulled = false;
+    points.renderOrder = renderOrder;
+    scene.add(points);
+
+    return {
+      max,
+      geo,
+      material,
+      points,
+      position,
+      aColor,
+      aSize,
+      aAlpha,
+      vel: new Float32Array(max * 3),
+      life: new Float32Array(max),
+      maxLife: new Float32Array(max),
+      grav: new Float32Array(max),
+      drag: new Float32Array(max),
+      floor: new Float32Array(max).fill(-Infinity),
+      bounce: new Float32Array(max),
+      heat: new Float32Array(max),
+      baseCol: new Float32Array(max * 3),
+      baseSize: new Float32Array(max),
+      cursor: 0,
+      active: 0,
+    };
+  },
+
+  /** Coloca `count` partículas en el pool usando un cursor circular O(1) por plaza. */
+  spawnInto(pool, { x, y, z, count = 1, color = 0xffffff, speed = 2, spread = 1, gravity = 0, life = 0.5, size = 0.16, up = 0, drag = 0, floor = null, bounce = 0, heat = 0, vx = 0, vz = 0 }) {
+    // Calidad: escala la cantidad de partículas de cada efecto.
+    count = Math.max(1, Math.round(count * this.factor));
+    if (!this._tmpColor) this._tmpColor = new THREE.Color();
+    const c = this._tmpColor;
+    c.setHex(color);
+
     let placed = 0;
-    for (let i = 0; i < this.max && placed < count; i++) {
-      if (this.life[i] > 0) continue;
+    let scanned = 0;
+    while (placed < count && scanned < pool.max) {
+      const i = pool.cursor;
+      pool.cursor = (pool.cursor + 1) % pool.max;
+      scanned++;
+      if (pool.life[i] > 0) continue;
+
       const a = Math.random() * Math.PI * 2;
       const r = Math.random() * speed;
-      this.baseCol[i].setHex(color);
-      this.vel[i].set(
-        Math.cos(a) * r * spread,
-        up + (Math.random() - 0.5) * speed * 0.9,
-        Math.sin(a) * r * spread
-      );
-      this.life[i] = life * (0.7 + Math.random() * 0.6);
-      this.grav[i] = gravity;
-      this.pos[i * 3] = x;
-      this.pos[i * 3 + 1] = y;
-      this.pos[i * 3 + 2] = z;
+      pool.vel[i * 3] = Math.cos(a) * r * spread + vx;
+      pool.vel[i * 3 + 1] = up + (Math.random() - 0.5) * speed * 0.9;
+      pool.vel[i * 3 + 2] = Math.sin(a) * r * spread + vz;
+
+      const lf = life * (0.7 + Math.random() * 0.6);
+      pool.life[i] = lf;
+      pool.maxLife[i] = lf;
+      pool.grav[i] = gravity;
+      pool.drag[i] = drag;
+      pool.floor[i] = floor === null ? -Infinity : floor;
+      pool.bounce[i] = bounce;
+      pool.heat[i] = heat;
+
+      const s = size * (0.8 + Math.random() * 0.5);
+      pool.baseSize[i] = s;
+      pool.aSize[i] = s;
+      pool.aAlpha[i] = 1;
+
+      pool.baseCol[i * 3] = c.r;
+      pool.baseCol[i * 3 + 1] = c.g;
+      pool.baseCol[i * 3 + 2] = c.b;
+      pool.aColor[i * 3] = c.r;
+      pool.aColor[i * 3 + 1] = c.g;
+      pool.aColor[i * 3 + 2] = c.b;
+
+      pool.position[i * 3] = x;
+      pool.position[i * 3 + 1] = y;
+      pool.position[i * 3 + 2] = z;
+
       placed++;
     }
-    this.points.material.size = size;
+  },
+
+  /** Integra un pool: vida, gravedad, drag, encogimiento y fundido suave. */
+  updatePool(pool, dt) {
+    const {
+      position, vel, life, maxLife, grav, drag,
+      floor, bounce, heat,
+      baseCol, baseSize, aColor, aSize, aAlpha, max,
+    } = pool;
+
+    let alive = 0;
+    let changed = false;
+
+    for (let i = 0; i < max; i++) {
+      if (life[i] <= 0) continue;
+
+      life[i] -= dt;
+      if (life[i] <= 0) {
+        life[i] = 0;
+        aAlpha[i] = 0;
+        aSize[i] = 0;
+        position[i * 3 + 1] = -999;
+        changed = true;
+        continue;
+      }
+
+      alive++;
+      changed = true;
+
+      const d = drag[i];
+      if (d > 0) {
+        const k = 1 / (1 + d * dt);
+        vel[i * 3] *= k;
+        vel[i * 3 + 1] *= k;
+        vel[i * 3 + 2] *= k;
+      }
+
+      vel[i * 3 + 1] -= grav[i] * dt;
+
+      position[i * 3] += vel[i * 3] * dt;
+      position[i * 3 + 1] += vel[i * 3 + 1] * dt;
+      position[i * 3 + 2] += vel[i * 3 + 2] * dt;
+
+      // Colisión con el "suelo" local: rebota o muere al tocarlo.
+      const fl = floor[i];
+      if (fl > -Infinity && position[i * 3 + 1] < fl) {
+        position[i * 3 + 1] = fl;
+        if (bounce[i] > 0.001) {
+          vel[i * 3 + 1] = Math.abs(vel[i * 3 + 1]) * bounce[i];
+          vel[i * 3] *= 0.62;
+          vel[i * 3 + 2] *= 0.62;
+        } else {
+          life[i] = 0;
+          aAlpha[i] = 0;
+          aSize[i] = 0;
+          position[i * 3 + 1] = -999;
+          changed = true;
+          continue;
+        }
+      }
+
+      const t = life[i] / maxLife[i]; // 1 → 0
+      // Fundido suave (smoothstep) en vez de lineal.
+      aAlpha[i] = t * t * (3 - 2 * t);
+      aSize[i] = baseSize[i] * (0.4 + 0.6 * t);
+      // Rampa de temperatura: las chispas nacen blancas y mueren rojizas.
+      const bright = heat[i] > 0 ? 0.3 + 1.5 * t : 1;
+      aColor[i * 3] = baseCol[i * 3] * bright;
+      aColor[i * 3 + 1] = baseCol[i * 3 + 1] * bright;
+      aColor[i * 3 + 2] = baseCol[i * 3 + 2] * bright;
+    }
+
+    pool.active = alive;
+    if (changed) {
+      pool.geo.attributes.position.needsUpdate = true;
+      pool.geo.attributes.aColor.needsUpdate = true;
+      pool.geo.attributes.aSize.needsUpdate = true;
+      pool.geo.attributes.aAlpha.needsUpdate = true;
+    }
   },
 
   sparks(x, y, z, n) {
-    this.spawn({ x, y, z, count: n, color: 0xffd27a, speed: 3.4, spread: 1.4, gravity: 6, life: 0.4, size: 0.09 });
-    this.spawn({ x, y, z, count: Math.max(2, n >> 1), color: 0xff6a3a, speed: 2.2, spread: 1.2, gravity: 8, life: 0.35, size: 0.12 });
+    this.spawnInto(this.pools.add, { x, y, z, count: n, color: 0xffd27a, speed: 3.4, spread: 1.4, gravity: 6, life: 0.4, size: 0.09, drag: 1.2, floor: y, bounce: 0.35, heat: 1 });
+    this.spawnInto(this.pools.add, { x, y, z, count: Math.max(2, n >> 1), color: 0xff6a3a, speed: 2.2, spread: 1.2, gravity: 8, life: 0.35, size: 0.12, drag: 1.6, floor: y, bounce: 0.35, heat: 1 });
   },
 
   dust(x, y, z, n) {
-    this.spawn({ x, y, z, count: n, color: 0x9aa4b4, speed: 1.6, spread: 1.5, gravity: 2.2, life: 0.7, size: 0.22, up: 0.5 });
+    this.spawnInto(this.pools.dust, { x, y, z, count: n, color: 0x9aa4b4, speed: 1.6, spread: 1.5, gravity: 2.2, life: 0.7, size: 0.22, up: 0.5, drag: 2.2, floor: y, bounce: 0.1 });
   },
 
   gold(x, y, z, n) {
-    this.spawn({ x, y, z, count: n, color: 0xffd45e, speed: 2.8, spread: 1.6, gravity: 4.5, life: 0.6, size: 0.13, up: 1.2 });
+    this.spawnInto(this.pools.add, { x, y, z, count: n, color: 0xffd45e, speed: 2.8, spread: 1.6, gravity: 4.5, life: 0.6, size: 0.13, up: 1.2, drag: 0.8, floor: y, bounce: 0.45 });
   },
 
-  trail(x, y, z) {
-    this.spawn({ x, y, z, count: 1, color: 0x8fd0ff, speed: 0.4, spread: 0.6, gravity: 0, life: 0.3, size: 0.1 });
+  /** Estela estirada: manchas que quedan atrás en la dirección del movimiento. */
+  trail(x, y, z, dx = 0, dz = 0, speedK = 1) {
+    const back = 0.15 + speedK * 0.55;
+    const jitter = 0.1;
+    this.spawnInto(this.pools.add, {
+      x: x - dx * back + (Math.random() - 0.5) * jitter,
+      y: y + (Math.random() - 0.5) * jitter * 0.5,
+      z: z - dz * back + (Math.random() - 0.5) * jitter,
+      count: 1,
+      color: 0x8fd0ff,
+      speed: 0.3,
+      spread: 0.7,
+      gravity: 0,
+      life: 0.24 + 0.12 * speedK,
+      size: 0.07 + 0.05 * speedK,
+      drag: 1.4,
+    });
+  },
+
+  /** Estela de aire que se desprende al trazar curvas peraltadas. */
+  airTrail(x, y, z, dt) {
+    this.airAcc += dt * 18;
+    while (this.airAcc >= 1) {
+      this.airAcc -= 1;
+      this.spawnInto(this.pools.add, {
+        x: x + (Math.random() - 0.5) * 0.5,
+        y: y + Math.random() * 0.4,
+        z: z + (Math.random() - 0.5) * 0.5,
+        count: 1,
+        color: 0xbfe6ff,
+        speed: 0.6,
+        spread: 1,
+        gravity: 0,
+        life: 0.3,
+        size: 0.07,
+        drag: 2,
+      });
+    }
+  },
+
+  /** Ráfaga de viento al salir disparado de una rampa de salto. */
+  gust(x, y, z, dx, dz, speed) {
+    const k = clamp(speed / CFG.maxSpeed, 0, 1);
+    this.spawnInto(this.pools.add, {
+      x,
+      y,
+      z,
+      count: 14 + Math.round(10 * k),
+      color: 0xbfe6ff,
+      speed: 2.2 + 2 * k,
+      spread: 1.6,
+      gravity: 1.5,
+      life: 0.35 + 0.15 * k,
+      size: 0.16,
+      drag: 2.4,
+      vx: -dx * 2.2 * k,
+      vz: -dz * 2.2 * k,
+    });
+  },
+
+  /** Destello de entrada en el agujero de la meta. */
+  goalFlash(x, y, z) {
+    this.spawnInto(this.pools.add, {
+      x,
+      y,
+      z,
+      count: 30,
+      color: 0xffd45e,
+      speed: 3.6,
+      spread: 1.5,
+      gravity: 3.5,
+      life: 0.7,
+      size: 0.16,
+      up: 2.4,
+      drag: 0.7,
+      floor: y - 0.1,
+      bounce: 0.3,
+      heat: 1,
+    });
+    this.ring(x, y, z, 0xffd45e, 3.2);
+    this.ring(x, y, z, 0xffffff, 2.2);
+  },
+
+  /** Celebración de victoria: lluvia dorada y doble anillo. */
+  celebrate(x, y, z) {
+    this.spawnInto(this.pools.add, {
+      x,
+      y,
+      z,
+      count: 60,
+      color: 0xffe08a,
+      speed: 5,
+      spread: 1.8,
+      gravity: 4,
+      life: 1.1,
+      size: 0.18,
+      up: 4,
+      drag: 0.5,
+      floor: y - 0.2,
+      bounce: 0.35,
+      heat: 1,
+    });
+    this.ring(x, y, z, 0xffd45e, 4);
+    this.ring(x, y, z, 0x8fd0ff, 3);
+  },
+
+  /** Motas de polvo flotante alrededor de la chapa para dar atmósfera. */
+  ambient(x, z, dt) {
+    if (CFG.fxAmbient <= 0) return;
+    this.ambientAcc += dt * CFG.fxAmbient * this.factor;
+    while (this.ambientAcc >= 1) {
+      this.ambientAcc -= 1;
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * CFG.fxAmbientRadius;
+      const px = x + Math.cos(a) * r;
+      const pz = z + Math.sin(a) * r;
+      const py = surfaceHeightAt(px, pz) + 0.3 + Math.random() * 2.2;
+      this.spawnInto(this.pools.dust, {
+        x: px,
+        y: py,
+        z: pz,
+        count: 1,
+        color: 0x6f7d99,
+        speed: 0.15,
+        spread: 0.8,
+        gravity: -0.06,
+        life: 2.2 + Math.random() * 2.2,
+        size: 0.05,
+        drag: 0.6,
+      });
+    }
+  },
+
+  /** Normal (hacia arriba) de la superficie de la pista en un punto, con peralte. */
+  surfaceUp(x, z, out) {
+    if (!TRACK) {
+      out.set(0, 1, 0);
+      return out;
+    }
+    const i = nearestIndexGlobal(x, z);
+    const b = TRACK.bank[i] || 0;
+    const n = TRACK.nrm[i];
+    const t = TRACK.tan[i];
+    const cosB = Math.cos(b);
+    const sinB = Math.sin(b);
+    const lx = n.x * cosB;
+    const lz = n.z * cosB;
+    out.set(
+      t.y * lz - t.z * sinB,
+      t.z * lx - t.x * lz,
+      t.x * sinB - t.y * lx
+    );
+    if (out.y < 0) out.multiplyScalar(-1);
+    out.normalize();
+    return out;
   },
 
   ring(x, y, z, color = 0xffffff, maxScale = 2.4) {
@@ -2053,28 +2426,18 @@ const FX = {
     ring.scale.setScalar(0.3);
     ring.material.color.setHex(color);
     ring.material.opacity = 0.9;
+    this.surfaceUp(x, z, this._ringNormal);
+    ring.quaternion.setFromUnitVectors(this._ringUp, this._ringNormal);
     ring.userData = { life: 0.4, t: 0, maxScale };
   },
 
   update(dt) {
-    for (let i = 0; i < this.max; i++) {
-      if (this.life[i] <= 0) {
-        this.pos[i * 3 + 1] = -999;
-        continue;
-      }
-      this.life[i] -= dt;
-      this.vel[i].y -= this.grav[i] * dt;
-      this.pos[i * 3] += this.vel[i].x * dt;
-      this.pos[i * 3 + 1] += this.vel[i].y * dt;
-      this.pos[i * 3 + 2] += this.vel[i].z * dt;
-      const k = Math.max(0, this.life[i]);
-      const c = this.baseCol[i];
-      this.col[i * 3] = c.r * k;
-      this.col[i * 3 + 1] = c.g * k;
-      this.col[i * 3 + 2] = c.b * k;
-    }
-    this.geo.attributes.position.needsUpdate = true;
-    this.geo.attributes.color.needsUpdate = true;
+    const scale = renderer.domElement.height * 0.5;
+    this.pools.add.material.uniforms.uScale.value = scale;
+    this.pools.dust.material.uniforms.uScale.value = scale;
+
+    this.updatePool(this.pools.add, dt);
+    this.updatePool(this.pools.dust, dt);
 
     for (const ring of this.rings) {
       if (!ring.visible) continue;
@@ -2103,6 +2466,9 @@ const Confetti = {
   parts: [],
   raf: null,
   last: 0,
+  dpr: 1,
+  w: 0,
+  h: 0,
 
   ensure() {
     if (this.ctx) return;
@@ -2115,8 +2481,12 @@ const Confetti = {
 
   resize() {
     if (!this.canvas) return;
-    this.canvas.width = window.innerWidth;
-    this.canvas.height = window.innerHeight;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = dpr;
+    this.w = window.innerWidth;
+    this.h = window.innerHeight;
+    this.canvas.width = Math.round(this.w * dpr);
+    this.canvas.height = Math.round(this.h * dpr);
   },
 
   burst(n = 160) {
@@ -2125,7 +2495,7 @@ const Confetti = {
     const colors = ['#ffcf5c', '#6cc9ff', '#ff5b4d', '#5ad6a0', '#ff8fe0', '#b39dff'];
     for (let i = 0; i < n; i++) {
       this.parts.push({
-        x: this.canvas.width * (0.25 + Math.random() * 0.5),
+        x: this.w * (0.25 + Math.random() * 0.5),
         y: -20 - Math.random() * 80,
         vx: (Math.random() - 0.5) * 6,
         vy: 2.5 + Math.random() * 5,
@@ -2145,8 +2515,9 @@ const Confetti = {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     const ctx = this.ctx;
-    const w = this.canvas.width;
-    const h = this.canvas.height;
+    const w = this.w;
+    const h = this.h;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
     for (let i = this.parts.length - 1; i >= 0; i--) {
@@ -2161,19 +2532,28 @@ const Confetti = {
       p.x += p.vx;
       p.y += p.vy;
       p.rot += p.vr;
-      ctx.save();
-      ctx.translate(p.x, p.y);
-      ctx.rotate(p.rot);
+
+      // Rectángulo rotado como trapecio de 4 puntos: sin save/restore por partícula.
+      const c = Math.cos(p.rot);
+      const s = Math.sin(p.rot);
+      const hw = p.w / 2;
+      const hh = p.h / 2;
       ctx.fillStyle = p.color;
-      ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
-      ctx.restore();
+      ctx.beginPath();
+      ctx.moveTo(p.x - hw * c + hh * s, p.y - hw * s - hh * c);
+      ctx.lineTo(p.x + hw * c + hh * s, p.y + hw * s - hh * c);
+      ctx.lineTo(p.x + hw * c - hh * s, p.y + hw * s + hh * c);
+      ctx.lineTo(p.x - hw * c - hh * s, p.y - hw * s + hh * c);
+      ctx.closePath();
+      ctx.fill();
     }
 
     if (this.parts.length) {
       this.raf = requestAnimationFrame((t) => this.tick(t));
     } else {
       this.raf = null;
-      ctx.clearRect(0, 0, w, h);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     }
   },
 
@@ -2184,7 +2564,10 @@ const Confetti = {
       this.raf = null;
     }
     this.ensure();
-    if (this.ctx && this.canvas) this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    if (this.ctx && this.canvas) {
+      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    }
   },
 };
 
@@ -2464,6 +2847,7 @@ function winGame() {
   elWinPotholes.textContent = String(state.potholeHits);
   elWin.hidden = false;
 
+  FX.celebrate(TRACK.holePos.x, TRACK.holePos.y + 0.1, TRACK.holePos.z);
   Confetti.burst();
   AudioKit.fanfare();
   AudioKit.blip({ freq: 700, freq2: 980, dur: 0.22, gain: 0.16, type: 'sine' });
@@ -2556,15 +2940,24 @@ function tick() {
     const gy = surfaceHeightAt(state.pos.x, state.pos.z) + CFG.chapaHeight * 0.5;
     FX.trailAcc += dt;
     const rate = CFG.trailPerSec * clamp(speed / CFG.maxSpeed, 0.2, 1);
+    const speedK = clamp(speed / CFG.maxSpeed, 0, 1);
     while (FX.trailAcc >= 1 / rate) {
       FX.trailAcc -= 1 / rate;
       const ux = state.vel.x / Math.max(1e-6, speed);
       const uz = state.vel.z / Math.max(1e-6, speed);
-      FX.trail(state.pos.x - ux * 0.28, gy, state.pos.z - uz * 0.28);
+      FX.trail(state.pos.x - ux * 0.28, gy, state.pos.z - uz * 0.28, ux, uz, speedK);
+    }
+    // Estela de aire en curvas peraltadas.
+    const bankNow = TRACK.bank[state.nearest] || 0;
+    if (Math.abs(bankNow) > 0.12) {
+      FX.airTrail(state.pos.x, gy + 0.1, state.pos.z, dt);
     }
   } else {
     FX.trailAcc = 0;
   }
+
+  // Motas ambientales alrededor de la chapa.
+  FX.ambient(state.pos.x, state.pos.z, dt);
 
   FX.update(dt);
   if (state.squash > 0) state.squash = Math.max(0, state.squash - dt * 4.2);
@@ -2788,6 +3181,7 @@ function checkHole() {
     state.vel.set(0, 0, 0);
     state.hop = 0;
     state.hopVel = 0;
+    FX.goalFlash(TRACK.holePos.x, TRACK.holePos.y + 0.05, TRACK.holePos.z);
     AudioKit.blip({ freq: 480, freq2: 70, dur: 0.55, gain: 0.22, type: 'sine' });
   }
 }
@@ -2885,6 +3279,8 @@ function resolveRamps() {
         state.hopVel = Math.max(state.hopVel, CFG.rampKick);
         state.bump = 1;
         state.bumpTilt.set((Math.random() * 2 - 1) * 0.4, (Math.random() * 2 - 1) * 0.4);
+        const gy = surfaceHeightAt(state.pos.x, state.pos.z) + CFG.chapaHeight;
+        FX.gust(state.pos.x, gy, state.pos.z, r.dir.x, r.dir.z, speed);
         AudioKit.blip({ freq: 260, freq2: 620, dur: 0.18, gain: 0.16, type: 'triangle' });
       }
     } else if (along < -r.length * 0.5) {
