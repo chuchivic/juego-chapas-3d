@@ -132,6 +132,15 @@ const CFG = {
   tunnelOpacity: 0.42,     // transparencia del techo (para ver la calzada)
   decorSpacing: 3.6,       // separación entre elementos decorativos (unidades)
   decorOffset: 1.4,        // margen lateral fuera de los muros
+
+  /* --- Farolas --- */
+  lampSpacing: 12.5,       // separación entre farolas (unidades)
+  lampHeight: 3.7,         // altura del poste
+  lampArm: 1.3,            // vuelo del brazo hacia la calzada
+  lampIntensity: 26,       // intensidad base de cada farola
+  lampDistance: 16,        // alcance de la luz de cada farola
+  lampLightPool: 5,        // luces reales simultáneas (el resto es brillo falso)
+  lampColor: 0xffd29a,     // tono cálido de la luz
 };
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -182,14 +191,15 @@ const camera = new THREE.PerspectiveCamera(
 );
 camera.position.set(0, 9.5, 15);
 
-const hemi = new THREE.HemisphereLight(0x9dc0ff, 0x121722, 0.95);
+// Ambiente bajo a propósito: así las farolas marcan charcos de luz y sombra.
+const hemi = new THREE.HemisphereLight(0x9dc0ff, 0x121722, 0.5);
 scene.add(hemi);
 
 // El sol y la luz de contorno acompañan a la chapa: la pista es larga y cambia.
 const SUN_OFFSET = new THREE.Vector3(14, 24, 16);
 const RIM_OFFSET = new THREE.Vector3(-6.5, 6.5, 5.5);
 
-const sun = new THREE.DirectionalLight(0xfff3e0, 2.15);
+const sun = new THREE.DirectionalLight(0xfff3e0, 1.95);
 sun.position.copy(SUN_OFFSET);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -212,6 +222,53 @@ scene.add(rimLight);
 
 const holeLight = new THREE.PointLight(0xffa04a, 12, 9, 2);
 scene.add(holeLight);
+
+/* Pool de luces reales para las farolas: solo las más cercanas a la chapa
+   están activas, así la pista queda iluminada sin desplomar el rendimiento. */
+const LAMP_LIGHTS = [];
+for (let i = 0; i < CFG.lampLightPool; i++) {
+  const L = new THREE.PointLight(CFG.lampColor, 0, CFG.lampDistance, 2);
+  scene.add(L);
+  LAMP_LIGHTS.push(L);
+}
+
+/** Asigna las luces del pool a las farolas más cercanas y les da un pulso vivo. */
+function updateLampLights(t) {
+  const lamps = TRACK && TRACK.lamps;
+  if (!lamps || !lamps.length) {
+    for (const L of LAMP_LIGHTS) L.intensity = 0;
+    return;
+  }
+
+  // Farola más próxima a la chapa (la lista va ordenada a lo largo de la pista).
+  let center = 0;
+  let best = Infinity;
+  for (let i = 0; i < lamps.length; i++) {
+    const dx = lamps[i].pos.x - state.pos.x;
+    const dz = lamps[i].pos.z - state.pos.z;
+    const d = dx * dx + dz * dz;
+    if (d < best) {
+      best = d;
+      center = i;
+    }
+  }
+
+  const n = LAMP_LIGHTS.length;
+  const half = Math.floor(n / 2);
+  const used = new Set();
+  for (let k = 0; k < n; k++) {
+    const idx = clamp(center - half + k, 0, lamps.length - 1);
+    const L = LAMP_LIGHTS[k];
+    if (used.has(idx)) {
+      L.intensity = 0; // cerca de los extremos no duplicamos la misma farola
+      continue;
+    }
+    used.add(idx);
+    L.position.copy(lamps[idx].pos);
+    const flicker = 0.94 + Math.sin(t * 9.3 + idx * 1.7) * 0.05;
+    L.intensity = CFG.lampIntensity * flicker;
+  }
+}
 
 /* ------------------------------------------------------- AUDIO (WebAudio) */
 const AudioKit = {
@@ -957,6 +1014,42 @@ function trackTexture() {
   return tex;
 }
 
+/** Degradado radial cálido: halo del foco de una farola. */
+function lampGlowTexture() {
+  const size = 128;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = size;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(255,246,220,1)');
+  g.addColorStop(0.22, 'rgba(255,210,130,0.72)');
+  g.addColorStop(0.55, 'rgba(255,172,64,0.2)');
+  g.addColorStop(1, 'rgba(255,150,40,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Mancha de luz que cae sobre el asfalto alrededor de cada farola. */
+function lampPoolTexture() {
+  const size = 256;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = size;
+  const ctx = cv.getContext('2d');
+  const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  g.addColorStop(0, 'rgba(255,224,168,0.85)');
+  g.addColorStop(0.35, 'rgba(255,196,112,0.45)');
+  g.addColorStop(0.7, 'rgba(255,168,70,0.14)');
+  g.addColorStop(1, 'rgba(255,150,40,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 /* ================================================== MATERIALES DE LA PISTA */
 let trackMats = null;
 
@@ -1041,6 +1134,38 @@ function getTrackMaterials() {
       emissive: 0xffc060,
       emissiveIntensity: 2.0,
       roughness: 0.3,
+    }),
+    // Farolas: estructura oscura, foco muy emisivo, halo y charco de luz aditivo.
+    lampPost: new THREE.MeshStandardMaterial({ color: 0x1d2634, roughness: 0.42, metalness: 0.85 }),
+    lampHead: new THREE.MeshStandardMaterial({
+      color: 0xfff1cf,
+      emissive: 0xffc777,
+      emissiveIntensity: 3.0,
+      roughness: 0.25,
+      metalness: 0.1,
+    }),
+    lampGlow: new THREE.PointsMaterial({
+      map: lampGlowTexture(),
+      color: 0xffd39a,
+      size: 1.6,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      // sin test de profundidad el halo rodea al foco en vez de quedar dentro
+      depthTest: false,
+    }),
+    lampPool: new THREE.MeshBasicMaterial({
+      map: lampPoolTexture(),
+      color: 0xffca86,
+      transparent: true,
+      opacity: 0.52,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     }),
     fence: new THREE.MeshStandardMaterial({ color: 0x6b7688, roughness: 0.8, metalness: 0.3 }),
   };
@@ -1398,8 +1523,12 @@ function buildTrack() {
   buildTunnels(group, pts, nrm, bank, N, types, M);
   const ramps = buildRamps(group, pts, nrm, tan, N, types, M);
   decorate(group, pts, nrm, N, tunnelFlag, M, ds);
+  const lamps = buildLamps(group, pts, nrm, bank, N, types, M, ds);
 
-  return { pts, tan, nrm, bank, N, holePos, holeIdx, ring, curve, group, potholes, tunnelFlag, ramps };
+  return {
+    pts, tan, nrm, bank, N, holePos, holeIdx, ring, curve, group,
+    potholes, tunnelFlag, ramps, lamps,
+  };
 }
 
 /**
@@ -1666,6 +1795,122 @@ function buildRamps(group, pts, nrm, tan, N, types, M) {
   return ramps;
 }
 
+/**
+ * Reparte farolas a ambos lados de la pista: poste, brazo, foco emisivo, halo
+ * y un charco de luz sobre el asfalto. Devuelve los puntos donde poner la luz.
+ */
+function buildLamps(group, pts, nrm, bank, N, types, M, ds) {
+  const lamps = [];
+  const posts = [];
+  const arms = [];
+  const heads = [];
+  const pools = [];
+  const glow = [];
+  const step = Math.max(4, Math.round(CFG.lampSpacing / Math.max(1e-6, ds)));
+  const from = CFG.startIndex + 4;
+  const to = N - 6;
+  if (to - from < step) return lamps;
+
+  const postH = CFG.lampHeight;
+  const armLen = CFG.lampArm;
+  const up = new THREE.Vector3(0, 1, 0);
+  const tmpN = new THREE.Vector3();
+  const tmpT = new THREE.Vector3();
+  const tmpX = new THREE.Vector3();
+  const tmpZ = new THREE.Vector3();
+  const mtx = new THREE.Matrix4();
+  let side = 1;
+
+  for (let i = from; i <= to; i += step) {
+    if (types[i] === 'tunnel') continue; // dentro del túnel ya hay luces propias
+    const p = pts[i];
+    const n = nrm[i];
+    tmpT.set(n.z, 0, -n.x).normalize(); // tangente de la pista
+    const b = bank[i] || 0;
+    const cosB = Math.cos(b);
+    const sinB = Math.sin(b);
+
+    // Poste justo por fuera del muro.
+    const postLat = side * (CFG.halfWidth + CFG.wallThickness + 0.55);
+    const px = p.x + n.x * postLat;
+    const pz = p.z + n.z * postLat;
+
+    // Foco volado sobre el borde de la calzada.
+    const headLat = postLat - side * (armLen + 0.15);
+    const hx = p.x + n.x * headLat;
+    const hz = p.z + n.z * headLat;
+    const hy = p.y + postH;
+
+    // Brazo horizontal del poste al foco.
+    tmpX.set(hx - px, 0, hz - pz);
+    const armQ = new THREE.Quaternion().setFromUnitVectors(up, tmpX.clone().normalize());
+
+    posts.push({ x: px, y: p.y, z: pz });
+    arms.push({ x: (px + hx) * 0.5, y: hy - 0.1, z: (pz + hz) * 0.5, q: armQ });
+    heads.push({ x: hx, y: hy - 0.14, z: hz });
+    glow.push(hx, hy - 0.14, hz);
+
+    // Charco de luz tumbado sobre la calzada, alineado con el peralte.
+    const poolLat = side * CFG.halfWidth * 0.55;
+    tmpN.copy(n).normalize();
+    tmpZ.set(n.x * sinB, cosB, n.z * sinB).normalize();
+    tmpX.crossVectors(tmpT, tmpZ).normalize();
+    const poolQ = new THREE.Quaternion().setFromRotationMatrix(mtx.makeBasis(tmpX, tmpT, tmpZ));
+    pools.push({
+      x: p.x + n.x * poolLat,
+      y: p.y + poolLat * sinB + 0.035,
+      z: p.z + n.z * poolLat,
+      q: poolQ,
+    });
+
+    lamps.push({ pos: new THREE.Vector3(hx, hy - 0.32, hz) });
+    side *= -1;
+  }
+
+  const postGeo = new THREE.CylinderGeometry(0.05, 0.09, postH, 8);
+  const armGeo = new THREE.CylinderGeometry(0.042, 0.042, armLen, 6);
+  const headGeo = new THREE.SphereGeometry(0.17, 12, 10);
+  const poolGeo = new THREE.PlaneGeometry(6.4, 5.4);
+
+  addInstanced(group, postGeo, M.lampPost, posts, (d, it) => {
+    d.position.set(it.x, it.y + postH / 2, it.z);
+    d.quaternion.identity();
+    d.scale.setScalar(1);
+  });
+  addInstanced(group, armGeo, M.lampPost, arms, (d, it) => {
+    d.position.set(it.x, it.y, it.z);
+    d.quaternion.copy(it.q);
+    d.scale.setScalar(1);
+  });
+  addInstanced(group, headGeo, M.lampHead, heads, (d, it) => {
+    d.position.set(it.x, it.y, it.z);
+    d.quaternion.identity();
+    d.scale.setScalar(1);
+  });
+  const poolMesh = addInstanced(group, poolGeo, M.lampPool, pools, (d, it) => {
+    d.position.set(it.x, it.y, it.z);
+    d.quaternion.copy(it.q);
+    d.scale.setScalar(1);
+  });
+  if (poolMesh) {
+    poolMesh.castShadow = false;
+    poolMesh.receiveShadow = false;
+    poolMesh.renderOrder = 3;
+  }
+
+  // Halos: una nube de puntos aditiva (barata) sobre todos los focos.
+  if (glow.length) {
+    const gGeo = new THREE.BufferGeometry();
+    gGeo.setAttribute('position', new THREE.Float32BufferAttribute(glow, 3));
+    const gPts = new THREE.Points(gGeo, M.lampGlow);
+    gPts.renderOrder = 4;
+    gPts.frustumCulled = false;
+    group.add(gPts);
+  }
+
+  return lamps;
+}
+
 /** Añade un InstancedMesh con la posición/rotación/escala que define `setFn`. */
 function addInstanced(group, geo, mat, items, setFn) {
   if (!items.length) return null;
@@ -1820,7 +2065,7 @@ function disposeTrack(tr) {
   if (!tr || !tr.group) return;
   scene.remove(tr.group);
   tr.group.traverse((obj) => {
-    if (obj.isMesh) obj.geometry.dispose();
+    if (obj.isMesh || obj.isPoints) obj.geometry.dispose();
   });
 }
 
@@ -2991,6 +3236,13 @@ function tick() {
   TRACK.ring.scale.setScalar(1 + Math.sin(t * 3.4) * 0.08);
   TRACK.ring.material.emissiveIntensity = 1.25 + Math.sin(t * 3.4) * 0.45;
   holeLight.intensity = 10 + Math.sin(t * 3.4) * 3;
+
+  // Farolas: luces reales cerca de la chapa y parpadeo sutil de focos y halos.
+  updateLampLights(t);
+  if (trackMats) {
+    trackMats.lampHead.emissiveIntensity = 2.7 + Math.sin(t * 8.1) * 0.35;
+    trackMats.lampGlow.opacity = 0.78 + Math.sin(t * 6.3) * 0.1;
+  }
 
   renderer.render(scene, camera);
   requestAnimationFrame(tick);
