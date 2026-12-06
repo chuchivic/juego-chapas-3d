@@ -222,47 +222,51 @@ const AudioKit = {
     const ctx = this.ensure();
     if (!ctx) return;
     const t0 = ctx.currentTime;
-    const dur = 0.95;
+    const dur = 0.8;
 
     const out = ctx.createGain();
     out.gain.setValueAtTime(0.0001, t0);
-    out.gain.exponentialRampToValueAtTime(gain, t0 + 0.06);
-    out.gain.setValueAtTime(gain, t0 + dur * 0.6);
+    out.gain.exponentialRampToValueAtTime(gain, t0 + 0.05);
+    out.gain.setValueAtTime(gain, t0 + dur * 0.7);
     out.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     out.connect(ctx.destination);
 
+    // Formantes que se aclaran (vocal "yee") para sonar brillante y alegre.
     const formants = [
-      { q: 8, from: 320, to: 470, g: 0.9 },
-      { q: 10, from: 2200, to: 780, g: 1 },
-      { q: 6, from: 3050, to: 2500, g: 0.4 },
+      { q: 7, from: 300, to: 520, g: 0.95 },
+      { q: 9, from: 2100, to: 2700, g: 1 },
+      { q: 6, from: 3100, to: 3500, g: 0.5 },
     ].map(({ q, from, to, g }) => {
       const f = ctx.createBiquadFilter();
       f.type = 'bandpass';
       f.Q.value = q;
       f.frequency.setValueAtTime(from, t0);
-      f.frequency.linearRampToValueAtTime(to, t0 + dur * 0.72);
+      f.frequency.linearRampToValueAtTime(to, t0 + dur * 0.85);
       const vg = ctx.createGain();
       vg.gain.value = g;
       f.connect(vg).connect(out);
       return f;
     });
 
+    // Vibrato vivo para transmitir emoción.
     const lfo = ctx.createOscillator();
-    lfo.frequency.value = 6.4;
+    lfo.frequency.value = 7.5;
     const lfoGain = ctx.createGain();
-    lfoGain.gain.value = 10;
+    lfoGain.gain.value = 14;
     lfo.connect(lfoGain);
     lfo.start(t0);
     lfo.stop(t0 + dur + 0.05);
 
-    [0, 9].forEach((cents) => {
+    // El tono SUBE y se queda agudo con un empujón final: alegría y sorpresa.
+    [0, 12].forEach((cents) => {
       const osc = ctx.createOscillator();
       osc.type = 'sawtooth';
       osc.detune.value = cents;
-      osc.frequency.setValueAtTime(290, t0);
-      osc.frequency.linearRampToValueAtTime(470, t0 + 0.18);
-      osc.frequency.setValueAtTime(470, t0 + dur * 0.55);
-      osc.frequency.linearRampToValueAtTime(315, t0 + dur);
+      osc.frequency.setValueAtTime(320, t0);
+      osc.frequency.linearRampToValueAtTime(560, t0 + 0.16);
+      osc.frequency.linearRampToValueAtTime(680, t0 + dur * 0.55);
+      osc.frequency.linearRampToValueAtTime(740, t0 + dur * 0.8);
+      osc.frequency.linearRampToValueAtTime(700, t0 + dur);
       lfoGain.connect(osc.frequency);
       formants.forEach((f) => osc.connect(f));
       osc.start(t0);
@@ -289,15 +293,20 @@ const Voice = {
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return false;
 
     this.refresh();
-    const es = this.voices.find((v) => /^es/i.test(v.lang));
-    if (!es) return false;
+    const esVoices = this.voices.filter((v) => /^es/i.test(v.lang));
+    if (!esVoices.length) return false;
+    // Preferimos una voz femenina/brillante (más alegre) si está disponible.
+    const es =
+      esVoices.find((v) =>
+        /helena|sabina|m[oó]nica|paulina|laura|female|mujer/i.test(v.name)
+      ) || esVoices[0];
 
     try {
       const u = new window.SpeechSynthesisUtterance(text);
       u.voice = es;
       u.lang = es.lang;
-      u.pitch = 1.9;
-      u.rate = 1.15;
+      u.pitch = 2;
+      u.rate = 1.4;
       u.volume = 1;
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(u);
@@ -315,8 +324,9 @@ if (typeof window !== 'undefined' && window.speechSynthesis) {
 }
 
 function cheerShout() {
-  if (Voice.shout()) return;
-  AudioKit.cheer();
+  // Refuerzo sintetizado ascendente (alegría) + la voz diciendo "¡Llujuuu!".
+  AudioKit.cheer({ gain: CFG.cheerGain * 0.7 });
+  Voice.shout();
 }
 
 /* ================================================ MÚSICA (viaje tranquilo) */
@@ -1560,11 +1570,11 @@ function createChapa() {
   const body = new THREE.Mesh(
     new THREE.CylinderGeometry(R, R * 0.93, H, 40, 1),
     new THREE.MeshStandardMaterial({
-      color: 0xdd4636,
-      metalness: 0.86,
-      roughness: 0.32,
-      emissive: 0x2a0603,
-      emissiveIntensity: 0.7,
+      color: 0xff4a3a,
+      metalness: 0.35,
+      roughness: 0.4,
+      emissive: 0x9a1c12,
+      emissiveIntensity: 1.15,
     })
   );
   body.castShadow = true;
@@ -1583,11 +1593,11 @@ function createChapa() {
   const top = new THREE.Mesh(
     new THREE.CircleGeometry(R * 0.8, 40),
     new THREE.MeshStandardMaterial({
-      color: 0x1b2433,
-      metalness: 0.65,
-      roughness: 0.34,
-      emissive: 0x0a1420,
-      emissiveIntensity: 0.6,
+      color: 0x394a63,
+      metalness: 0.4,
+      roughness: 0.4,
+      emissive: 0x1a2a44,
+      emissiveIntensity: 0.85,
     })
   );
   top.rotation.x = -Math.PI / 2;
@@ -1624,13 +1634,17 @@ function createArrow() {
     emissiveIntensity: 1.5,
     roughness: 0.3,
     metalness: 0.2,
+    depthTest: false,
+    depthWrite: false,
   });
 
   const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.062, 1, 14), mat);
   shaft.rotation.x = Math.PI / 2;
+  shaft.renderOrder = 999;
 
   const head = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.44, 18), mat);
   head.rotation.x = Math.PI / 2;
+  head.renderOrder = 999;
 
   group.add(shaft, head);
   group.visible = false;
@@ -1832,7 +1846,8 @@ function syncChapaMesh() {
   if (state.phase !== 'sinking' && state.phase !== 'won') {
     // superficie real de la pista (elevación + peralte + resaltes) + salto
     const groundY = surfaceHeightAt(state.pos.x, state.pos.z);
-    chapa.position.y = CFG.chapaHeight / 2 + groundY + state.hop;
+    // pequeño margen para evitar z-fighting con el asfalto
+    chapa.position.y = CFG.chapaHeight / 2 + groundY + state.hop + 0.02;
   }
   chapa.rotation.x = state.bumpTilt.x * state.bump + state.hopVel * 0.055;
   chapa.rotation.z = state.bumpTilt.y * state.bump;
