@@ -61,7 +61,7 @@
    · Pulsas, arrastras y sueltas: aparece una flecha que indica la dirección y
      la fuerza del tiro (más larga y más roja = más fuerte).
    · Pista el doble de ancha y cerrada: es imposible salirse del recorrido.
-   · Baches por el trazado: frenan de golpe, dan bandazos y suenan.
+   · Baches por el trazado: son un salto con un pequeño acelerón (y bandazo).
    · Física propia: rozamiento, rebotes en las paredes y caída en el agujero.
    · Música ambiental generada con WebAudio (pads, bajo y kalimba).
    · three.js se carga desde CDN mediante el importmap de index.html.
@@ -86,11 +86,14 @@ const CFG = {
   holeRadius: 0.84,        // radio del agujero / meta
   startIndex: 10,          // muestra donde arranca la chapa
   holeOffset: 30,          // muestras desde el final hasta el centro del agujero
-  potholeFriction: 26,     // frenada extra mientras la chapa está en un bache
-  potholeKick: 1.9,        // bandazo que da el bache al pisarlo (u/s)
+  potholeBoost: 1.18,      // acelerón al pisar un bache (multiplica la velocidad)
+  potholeBoostCap: 17.5,   // tope de velocidad después del acelerón (u/s)
+  potholeKick: 1.2,        // bandazo lateral del salto (u/s)
+  hopSpeed: 2.9,           // impulso vertical del salto del bache (u/s)
+  hopGravity: 9.8,         // gravedad que devuelve la chapa al asfalto (u/s²)
   potholeSpacing: 5.4,     // separación mínima entre baches (unidades)
   potholeCap: 9,           // baches como máximo por pista
-  bumpRecovery: 3.4,       // velocidad con la que se recupera del bache (1/s)
+  bumpRecovery: 3.4,       // velocidad con la que se recupera del tumbo (1/s)
 };
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
@@ -1117,6 +1120,8 @@ const state = {
   best: 0,
   bump: 0, // 1 al pisar un bache, baja sola (tumbo de la chapa)
   bumpTilt: new THREE.Vector2(),
+  hop: 0, // altura del salto sobre el asfalto (unidades)
+  hopVel: 0, // velocidad vertical del salto (u/s)
 };
 
 const camLook = new THREE.Vector3();
@@ -1290,10 +1295,10 @@ function syncChapaMesh() {
   chapa.position.x = state.pos.x;
   chapa.position.z = state.pos.z;
   if (state.phase !== 'sinking' && state.phase !== 'won') {
-    // dentro de un bache la chapa se hunde un poco y se tumba de lado
-    chapa.position.y = CFG.chapaHeight / 2 - state.bump * 0.075;
+    // el bache lanza la chapa por el aire: sube, se inclina y vuelve al asfalto
+    chapa.position.y = CFG.chapaHeight / 2 + state.hop;
   }
-  chapa.rotation.x = state.bumpTilt.x * state.bump;
+  chapa.rotation.x = state.bumpTilt.x * state.bump + state.hopVel * 0.055;
   chapa.rotation.z = state.bumpTilt.y * state.bump;
 }
 
@@ -1348,6 +1353,8 @@ function resetGame() {
   state.sinkT = 0;
   state.bump = 0;
   state.bumpTilt.set(0, 0);
+  state.hop = 0;
+  state.hopVel = 0;
 
   drag.active = false;
   drag.force = 0;
@@ -1382,6 +1389,17 @@ function tick() {
   // el tumbo del bache se recupera solo
   if (state.bump > 0) {
     state.bump = Math.max(0, state.bump - dt * CFG.bumpRecovery);
+  }
+
+  // salto del bache: sube con el impulso, la gravedad lo devuelve al asfalto
+  if (state.hop > 0 || state.hopVel > 0) {
+    state.hopVel -= CFG.hopGravity * dt;
+    state.hop += state.hopVel * dt;
+    if (state.hop <= 0) {
+      state.hop = 0;
+      state.hopVel = 0;
+      AudioKit.blip({ freq: 100, freq2: 54, dur: 0.08, gain: 0.07, type: 'square' });
+    }
   }
 
   syncChapaMesh();
@@ -1582,17 +1600,23 @@ function checkHole() {
     state.phase = 'sinking';
     state.sinkT = 0;
     state.vel.set(0, 0, 0);
+    state.hop = 0; // cae al agujero desde el asfalto
+    state.hopVel = 0;
     AudioKit.blip({ freq: 480, freq2: 70, dur: 0.55, gain: 0.22, type: 'sine' });
   }
 }
 
 /**
- * Baches: el asfalto roto frena mucho más, escupe la chapa hacia un lado y
- * suena a golpe. Nunca la saca de la pista: las paredes siguen mandando.
+ * Baches: el asfalto roto hace saltar la chapa por el aire y le da un pequeño
+ * acelerón (con bandazo y golpe seco). No frenan. Mientras vuela pasa por
+ * encima de los demás baches, y nunca sale de la pista: las paredes mandan.
  */
-function resolvePotholes(step) {
+function resolvePotholes() {
   const list = TRACK.potholes;
   if (!list || !list.length) return;
+
+  // en el aire la chapa pasa por encima de los baches
+  if (state.hop > 0.04) return;
 
   const p = state.pos;
   const bite = CFG.chapaRadius * 0.35; // entra un poco antes de tocar el borde
@@ -1608,36 +1632,34 @@ function resolvePotholes(step) {
       hole.inside = false;
       continue;
     }
+    if (hole.inside) continue; // ya venía de dentro: no repite el salto
 
-    // dentro: frenada extra (el bache muerde la chapa)
+    // primer contacto: salto, acelerón, bandazo y golpe seco
+    hole.inside = true;
+    state.potholeHits += 1;
+    elPotholes.textContent = String(state.potholeHits);
+
+    // acelerón en la dirección en la que ya va la chapa
     const speed = Math.hypot(state.vel.x, state.vel.z);
-    if (speed > 0) {
-      const next = Math.max(0, speed - CFG.potholeFriction * step);
-      if (next <= 0) {
-        state.vel.set(0, 0, 0);
-      } else {
-        const k2 = next / speed;
-        state.vel.x *= k2;
-        state.vel.z *= k2;
-      }
+    if (speed > 0.05) {
+      const boosted = Math.min(CFG.potholeBoostCap, speed * CFG.potholeBoost + 0.4);
+      const kb = boosted / speed;
+      state.vel.x *= kb;
+      state.vel.z *= kb;
     }
 
-    // primer contacto: bandazo hacia fuera, tumbo y golpe seco
-    if (!hole.inside) {
-      hole.inside = true;
-      state.potholeHits += 1;
-      elPotholes.textContent = String(state.potholeHits);
+    // bandazo hacia fuera (hacia donde pilla el borde del bache)
+    const d = Math.sqrt(d2) || 1e-6;
+    const kick = CFG.potholeKick * (0.55 + Math.random() * 0.75);
+    state.vel.x += (dx / d) * kick;
+    state.vel.z += (dz / d) * kick;
 
-      const d = Math.sqrt(d2) || 1e-6;
-      const kick = CFG.potholeKick * (0.55 + Math.random() * 0.75);
-      state.vel.x += (dx / d) * kick;
-      state.vel.z += (dz / d) * kick;
+    // el salto: impulso vertical que la gravedad deshace en el bucle
+    state.hopVel = CFG.hopSpeed * (0.9 + Math.random() * 0.35);
+    state.bump = 1;
+    state.bumpTilt.set((Math.random() * 2 - 1) * 0.5, (Math.random() * 2 - 1) * 0.5);
 
-      state.bump = 1;
-      state.bumpTilt.set((Math.random() * 2 - 1) * 0.5, (Math.random() * 2 - 1) * 0.5);
-
-      AudioKit.blip({ freq: 150, freq2: 58, dur: 0.13, gain: 0.14, type: 'square' });
-    }
+    AudioKit.blip({ freq: 210, freq2: 560, dur: 0.16, gain: 0.15, type: 'triangle' });
   }
 }
 
@@ -1746,7 +1768,7 @@ function stepPhysics(dt) {
     state.pos.x += state.vel.x * step;
     state.pos.z += state.vel.z * step;
     resolveWalls();
-    resolvePotholes(step);
+    resolvePotholes();
   }
 
   // la chapa no se sale del recorrido aunque la física haga cosas raras
