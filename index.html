@@ -57,12 +57,14 @@
 /* ============================================================================
    CHAPAS 3D — juego de chapas con tiro por arrastre
    ----------------------------------------------------------------------------
-   · Pista larga generada al azar en cada partida (rectas y curvas suaves).
+   · Pista larga generada al azar en cada partida, ahora en 3D: rectas, curvas
+     peraltadas, colinas (desniveles), rampas de salto y túneles.
    · Pulsas, arrastras y sueltas: aparece una flecha que indica la dirección y
      la fuerza del tiro (más larga y más roja = más fuerte).
-   · Pista el doble de ancha y cerrada: es imposible salirse del recorrido.
-   · Resaltes en el terreno: la chapa sube por ellos, salta y se oye un "¡iuhuuu!".
-   · Física propia: rozamiento, rebotes en las paredes y caída en el agujero.
+   · Pista ancha y cerrada: es imposible salirse del recorrido.
+   · Resaltes y rampas lanzan la chapa por el aire con un "¡iuhuuu!".
+   · Decoración procedural por tramos: árboles, rocas, postes y vallas.
+   · Física propia: rozamiento, pendientes, rebotes, saltos y caída al agujero.
    · Música ambiental generada con WebAudio (pads, bajo y kalimba).
    · three.js se carga desde CDN mediante el importmap de index.html.
    ========================================================================== */
@@ -71,7 +73,7 @@ import * as THREE from 'three';
 
 /* ---------------------------------------------------------------- AJUSTES */
 const CFG = {
-  halfWidth: 3.2,          // media anchura de la pista (el doble que antes)
+  halfWidth: 3.2,          // media anchura de la pista
   wallHeight: 0.58,        // altura de las paredes
   wallThickness: 0.18,     // grosor de las paredes
   samples: 800,            // muestras de la spline (geometría + colisiones)
@@ -96,9 +98,27 @@ const CFG = {
   potholeSpacing: 6,       // separación mínima entre baches (unidades)
   potholeCap: 9,           // baches como máximo por pista
   bumpRecovery: 3.4,       // velocidad con la que se recupera del tumbo (1/s)
+
+  /* --- Variedad procedural 3D --- */
+  elevAmp: 1.5,            // amplitud de las colinas suaves (unidades)
+  elevWavelength: 34,      // longitud de onda de las colinas (unidades)
+  bankGain: 0.9,           // cuánto peralte se aplica por curvatura
+  maxBank: 0.32,           // peralte máximo (rad, ~18°)
+  rampHeight: 1.7,         // altura de la cima de una rampa
+  rampKick: 6.2,           // impulso vertical al salir de la rampa (u/s)
+  tunnelHeight: 3.4,       // altura interior del túnel
+  tunnelOpacity: 0.42,     // transparencia del techo (para ver la calzada)
+  decorSpacing: 3.6,       // separación entre elementos decorativos (unidades)
+  decorOffset: 1.4,        // margen lateral fuera de los muros
 };
 
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+/** Suavizado clásico. */
+function smoothstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / (edge1 - edge0 || 1e-6), 0, 1);
+  return t * t * (3 - 2 * t);
+}
 
 /* ------------------------------------------------------------------- DOM */
 const canvas = document.getElementById('scene');
@@ -157,7 +177,7 @@ sun.shadow.camera.top = 27;
 sun.shadow.camera.bottom = -27;
 sun.shadow.camera.near = 1;
 sun.shadow.camera.far = 88;
-sun.shadow.camera.updateProjectionMatrix(); // imprescindible tras cambiar el frustum
+sun.shadow.camera.updateProjectionMatrix();
 sun.shadow.bias = -0.0012;
 sun.shadow.normalBias = 0.02;
 sun.target.position.set(0, 0, 0);
@@ -198,12 +218,6 @@ const AudioKit = {
     osc.start(t0);
     osc.stop(t0 + dur + 0.03);
   },
-  /**
-   * Voz sintetizada: un "¡iuhuuu!" de grito de alegría. Dos dientes de sierra
-   * desafinados (con vibrato de grito) pasan por tres filtros de formantes, de
-   * modo que la boca se abre de /i/ a /u/ y parece una voz. No hace falta
-   * ningún fichero de audio: va todo generado.
-   */
   cheer({ gain = CFG.cheerGain } = {}) {
     const ctx = this.ensure();
     if (!ctx) return;
@@ -217,7 +231,6 @@ const AudioKit = {
     out.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     out.connect(ctx.destination);
 
-    // formantes: /i/ al empezar (2200 Hz) y /u/ en el "huuuu" final (780 Hz)
     const formants = [
       { q: 8, from: 320, to: 470, g: 0.9 },
       { q: 10, from: 2200, to: 780, g: 1 },
@@ -234,7 +247,6 @@ const AudioKit = {
       return f;
     });
 
-    // vibrato de grito (la voz de dibujos animados tiembla)
     const lfo = ctx.createOscillator();
     lfo.frequency.value = 6.4;
     const lfoGain = ctx.createGain();
@@ -243,7 +255,6 @@ const AudioKit = {
     lfo.start(t0);
     lfo.stop(t0 + dur + 0.05);
 
-    // la garganta: sube de 290 a 470 Hz y cae al final, como un "iu-húuu"
     [0, 9].forEach((cents) => {
       const osc = ctx.createOscillator();
       osc.type = 'sawtooth';
@@ -261,11 +272,6 @@ const AudioKit = {
 };
 
 /* ------------------------------------------------------ LA VOZ (grito TTS) */
-/**
- * Voz del sistema para el "¡iuhuuu!": se usa `speechSynthesis` (la voz del
- * navegador, sin ficheros) y, si no hay ninguna voz en castellano, se recurre a
- * la voz sintetizada de `AudioKit.cheer()`.
- */
 const Voice = {
   enabled: true,
   voices: [],
@@ -278,20 +284,19 @@ const Voice = {
       this.voices = [];
     }
   },
-  /** Devuelve true si ha podido encargarle el grito a la voz del sistema. */
   shout(text = '¡Iuhuuu!') {
     if (!this.enabled || typeof window === 'undefined') return false;
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return false;
 
     this.refresh();
     const es = this.voices.find((v) => /^es/i.test(v.lang));
-    if (!es) return false; // sin voz en castellano: mejor el grito sintetizado
+    if (!es) return false;
 
     try {
       const u = new window.SpeechSynthesisUtterance(text);
       u.voice = es;
       u.lang = es.lang;
-      u.pitch = 1.9; // agudo: está gritando de alegría
+      u.pitch = 1.9;
       u.rate = 1.15;
       u.volume = 1;
       window.speechSynthesis.cancel();
@@ -309,18 +314,12 @@ if (typeof window !== 'undefined' && window.speechSynthesis) {
   window.speechSynthesis.addEventListener?.('voiceschanged', () => Voice.refresh());
 }
 
-/** El grito del salto: voz del sistema si la hay, sintetizada si no. */
 function cheerShout() {
   if (Voice.shout()) return;
   AudioKit.cheer();
 }
 
 /* ================================================ MÚSICA (viaje tranquilo) */
-/**
- * Música relajante generada con WebAudio, sin archivos externos:
- * pads cálidos, bajo redondo y notas de kalimba con reverb, a 64 BPM en Do
- * mayor. Progresión: C(add9) · G · Am7 · Fmaj7 (dos compases por acorde).
- */
 const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
 const CHORDS = [
@@ -343,21 +342,20 @@ const MELODY = [
 
 const Music = {
   ctx: null,
-  out: null,      // mezcla general (se sube y se baja al activar)
-  wet: null,      // envío a la reverb
+  out: null,
+  wet: null,
   timer: null,
   nextTime: 0,
   bar: 0,
   enabled: true,
   bpm: 64,
   built: false,
-  level: 0.26,    // volumen de la música (0-1)
+  level: 0.26,
 
   get barDuration() {
     return (60 / this.bpm) * 4;
   },
 
-  /** Crea el grafo de audio una sola vez. */
   build(ctx) {
     this.ctx = ctx;
 
@@ -372,7 +370,6 @@ const Music = {
     comp.release.value = 0.35;
     this.out.connect(comp).connect(ctx.destination);
 
-    // Reverb artesanal: ruido con caída exponencial (sala grande y suave).
     const len = Math.floor(ctx.sampleRate * 3.2);
     const ir = ctx.createBuffer(2, len, ctx.sampleRate);
     for (let ch = 0; ch < 2; ch++) {
@@ -392,7 +389,6 @@ const Music = {
     this.built = true;
   },
 
-  /** Pad: acorde sostenido, ataque y caída muy largos. */
   pad(midi, at, dur, pan) {
     const ctx = this.ctx;
     const g = ctx.createGain();
@@ -423,7 +419,6 @@ const Music = {
     }
   },
 
-  /** Bajo redondo y discretito. */
   bass(midi, at, dur) {
     const ctx = this.ctx;
     const o = ctx.createOscillator();
@@ -444,7 +439,6 @@ const Music = {
     o.stop(at + dur + 0.1);
   },
 
-  /** Kalimba: dos senos con caída corta y algo de aire. */
   pluck(midi, at, level = 0.12) {
     const ctx = this.ctx;
     const f = midiHz(midi);
@@ -478,7 +472,6 @@ const Music = {
     }
   },
 
-  /** Agenda un compás: el acorde y el bajo entran cada dos compases. */
   playBar(index, at) {
     const beat = 60 / this.bpm;
     const chord = Math.floor(index / 2) % CHORDS.length;
@@ -493,7 +486,6 @@ const Music = {
     for (const [b, m] of MELODY[index] || []) this.pluck(m, at + b * beat);
   },
 
-  /** Mantiene siempre ~1.6 s de música agendada por delante. */
   schedule() {
     const ctx = this.ctx;
     if (!ctx) return;
@@ -542,7 +534,6 @@ const Music = {
     else this.start();
   },
 
-  /** El navegador exige un gesto: se arranca al primer clic o arrastre. */
   unlock() {
     if (this.enabled && !this.timer) this.start();
   },
@@ -550,14 +541,16 @@ const Music = {
 
 /* ============================================================ GEOMETRÍA */
 /**
- * Construye una cinta horizontal siguiendo la spline.
- * @param {THREE.Vector3[]} pts  puntos de la línea central
- * @param {THREE.Vector3[]} nrm  normales laterales (perpendiculares)
+ * Construye una cinta horizontal siguiendo la spline, con elevación por muestra
+ * y peralte (la sección transversal se inclina un ángulo `bank[i]`).
+ * @param {THREE.Vector3[]} pts  puntos de la línea central (con su Y)
+ * @param {THREE.Vector3[]} nrm  normales laterales horizontales
+ * @param {number[]} bank        ángulo de peralte por muestra (rad)
  * @param {number} offset        desplazamiento lateral del centro de la cinta
  * @param {number} halfWidth     media anchura de la cinta
- * @param {number} y             altura
+ * @param {number} yBias         desplazamiento vertical constante
  */
-function ribbonGeometry(pts, nrm, offset, halfWidth, y) {
+function ribbonGeometry(pts, nrm, bank, offset, halfWidth, yBias = 0) {
   const positions = [];
   const uvs = [];
   const indices = [];
@@ -565,21 +558,28 @@ function ribbonGeometry(pts, nrm, offset, halfWidth, y) {
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
     const n = nrm[i];
-    const cx = p.x + n.x * offset;
-    const cz = p.z + n.z * offset;
+    const b = (bank && bank[i]) || 0;
+    const sinB = Math.sin(b);
+    const cosB = Math.cos(b);
 
-    positions.push(cx + n.x * halfWidth, y, cz + n.z * halfWidth);
-    positions.push(cx - n.x * halfWidth, y, cz - n.z * halfWidth);
+    // bordes laterales de la sección transversal inclinada
+    const latA = offset + halfWidth;
+    const latB = offset - halfWidth;
+    const horizA = latA * cosB;
+    const horizB = latB * cosB;
+
+    positions.push(p.x + n.x * horizA, p.y + latA * sinB + yBias, p.z + n.z * horizA);
+    positions.push(p.x + n.x * horizB, p.y + latB * sinB + yBias, p.z + n.z * horizB);
 
     const v = i / (pts.length - 1);
     uvs.push(0, v, 1, v);
 
     if (i > 0) {
       const a = (i - 1) * 2;
-      const b = a + 1;
+      const b2 = a + 1;
       const c = i * 2;
       const d = c + 1;
-      indices.push(a, c, b, b, c, d);
+      indices.push(a, c, b2, b2, c, d);
     }
   }
 
@@ -592,12 +592,10 @@ function ribbonGeometry(pts, nrm, offset, halfWidth, y) {
 }
 
 /**
- * Pared lateral con grosor (cara interior, canto superior y cara exterior).
- * @param {THREE.Vector3[]} pts
- * @param {THREE.Vector3[]} nrm
- * @param {number} side  +1 (lado A) o -1 (lado B)
+ * Pared lateral con grosor (cara interior, canto superior y cara exterior),
+ * siguiendo la elevación de la pista y el peralte en el borde.
  */
-function wallGeometry(pts, nrm, side) {
+function wallGeometry(pts, nrm, bank, side) {
   const hw = CFG.halfWidth;
   const h = CFG.wallHeight;
   const th = CFG.wallThickness;
@@ -607,22 +605,26 @@ function wallGeometry(pts, nrm, side) {
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
     const n = nrm[i];
-    const ex = p.x + n.x * hw * side;
-    const ez = p.z + n.z * hw * side;
+    const b = (bank && bank[i]) || 0;
+    const lat = side * hw;
+    const horiz = lat * Math.cos(b);
+    const baseY = p.y + lat * Math.sin(b);
+    const ex = p.x + n.x * horiz;
+    const ez = p.z + n.z * horiz;
     const ox = n.x * side * th;
     const oz = n.z * side * th;
 
-    positions.push(ex, 0, ez);           // 0 · borde interior, abajo
-    positions.push(ex, h, ez);           // 1 · borde interior, arriba
-    positions.push(ex + ox, h, ez + oz); // 2 · exterior, arriba
-    positions.push(ex + ox, 0, ez + oz); // 3 · exterior, abajo
+    positions.push(ex, baseY, ez);               // interior, abajo
+    positions.push(ex, baseY + h, ez);           // interior, arriba
+    positions.push(ex + ox, baseY + h, ez + oz); // exterior, arriba
+    positions.push(ex + ox, baseY, ez + oz);     // exterior, abajo
 
     if (i > 0) {
       const a = (i - 1) * 4;
-      const b = i * 4;
+      const bb = i * 4;
       for (let f = 0; f < 3; f++) {
-        indices.push(a + f, b + f, a + f + 1);
-        indices.push(a + f + 1, b + f, b + f + 1);
+        indices.push(a + f, bb + f, a + f + 1);
+        indices.push(a + f + 1, bb + f, bb + f + 1);
       }
     }
   }
@@ -651,18 +653,15 @@ function trackTexture() {
     ctx.fillRect(Math.random() * size, Math.random() * size, 3, 3);
   }
 
-  // líneas continuas en los bordes
   ctx.fillStyle = 'rgba(233,240,250,0.85)';
   ctx.fillRect(9, 0, 11, size);
   ctx.fillRect(size - 20, 0, 11, size);
 
-  // eje discontinuo central
   ctx.fillStyle = 'rgba(255,207,92,0.8)';
   for (let y = 0; y < size; y += 74) {
     ctx.fillRect(size / 2 - 5, y + 16, 10, 40);
   }
 
-  // dos carriles más (la pista es ancha): líneas discontinuas suaves
   ctx.fillStyle = 'rgba(233,240,250,0.32)';
   for (const x of [Math.round(size * 0.27), Math.round(size * 0.73)]) {
     for (let y = 0; y < size; y += 58) {
@@ -670,7 +669,6 @@ function trackTexture() {
     }
   }
 
-  // manchas de parcheado, para que el asfalto no sea tan plano
   for (let i = 0; i < 26; i++) {
     ctx.fillStyle = `rgba(12,15,20,${0.05 + Math.random() * 0.09})`;
     ctx.beginPath();
@@ -738,7 +736,7 @@ function getTrackMaterials() {
       metalness: 0.8,
     }),
     mound: new THREE.MeshStandardMaterial({
-      vertexColors: true, // degradado de asfalto: oscuro en la base, claro arriba
+      vertexColors: true,
       roughness: 0.9,
       metalness: 0.08,
     }),
@@ -754,65 +752,116 @@ function getTrackMaterials() {
       roughness: 0.94,
       metalness: 0.12,
     }),
+    // --- variedad procedural ---
+    tunnel: new THREE.MeshStandardMaterial({
+      color: 0x243247,
+      roughness: 0.6,
+      metalness: 0.3,
+      transparent: true,
+      opacity: CFG.tunnelOpacity,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+    ramp: new THREE.MeshStandardMaterial({
+      color: 0x8a5a2c,
+      roughness: 0.7,
+      metalness: 0.4,
+      side: THREE.DoubleSide,
+    }),
+    treeTrunk: new THREE.MeshStandardMaterial({ color: 0x5a3b22, roughness: 0.95, metalness: 0.0 }),
+    treeLeaf: new THREE.MeshStandardMaterial({ color: 0x2f7d4a, roughness: 0.9, metalness: 0.0 }),
+    rock: new THREE.MeshStandardMaterial({ color: 0x4a5464, roughness: 0.95, metalness: 0.1 }),
+    post: new THREE.MeshStandardMaterial({ color: 0x2a3444, roughness: 0.5, metalness: 0.8 }),
+    postLamp: new THREE.MeshStandardMaterial({
+      color: 0xffe6a8,
+      emissive: 0xffc060,
+      emissiveIntensity: 2.0,
+      roughness: 0.3,
+    }),
+    fence: new THREE.MeshStandardMaterial({ color: 0x6b7688, roughness: 0.8, metalness: 0.3 }),
   };
   return trackMats;
 }
 
 /* --------------------------------------------- TRAZADO: RECTAS Y CURVAS */
 /**
- * Convierte una lista de tramos en puntos de control para la spline.
- * Tramo: ['line', longitud]  ó  ['arc', radio, ángulo en rad (+ = derecha)].
+ * Convierte una lista de tramos en puntos de control (todavía planos: la
+ * elevación se aplica después) y devuelve además los rangos de cada tramo.
+ * Tramo: ['line'|'ramp'|'tunnel', longitud]  ó  ['arc', radio, ángulo rad].
  * El rumbo 0 avanza hacia -Z.
  */
-function pathControlPoints(segs, step = 2.2, x0 = 0, z0 = 6) {
-  const out = [new THREE.Vector3(x0, 0, z0)];
+function pathPointsAndSegs(segs, step = 2.2, x0 = 0, z0 = 6) {
+  const points = [new THREE.Vector3(x0, 0, z0)];
+  const segInfo = [];
   let x = x0;
   let z = z0;
   let th = 0;
+  let dist = 0;
 
   for (const seg of segs) {
-    if (seg[0] === 'line') {
-      const len = seg[1];
-      const n = Math.max(1, Math.round(len / step));
-      for (let k = 1; k <= n; k++) {
-        out.push(new THREE.Vector3(
-          x + (Math.sin(th) * len * k) / n,
-          0,
-          z - (Math.cos(th) * len * k) / n
-        ));
-      }
-    } else {
+    const type = seg[0];
+    const startDist = dist;
+    const startIdx = points.length - 1;
+
+    if (type === 'arc') {
       const R = seg[1];
       const ang = seg[2];
-      const sgn = ang >= 0 ? 1 : -1; // el arco avanza en un sentido u otro
+      const sgn = ang >= 0 ? 1 : -1;
       const n = Math.max(2, Math.round((Math.abs(ang) * R) / step));
       const cos0 = Math.cos(th);
       const sin0 = Math.sin(th);
       for (let k = 1; k <= n; k++) {
         const tk = th + (ang * k) / n;
-        out.push(new THREE.Vector3(
+        points.push(new THREE.Vector3(
           x + sgn * R * (-Math.cos(tk) + cos0),
           0,
           z + sgn * R * (-Math.sin(tk) + sin0)
         ));
       }
+      dist += Math.abs(ang) * R;
+      th += ang;
+    } else {
+      // recta (line), rampa de salto (ramp) o túnel (tunnel): todas avanzan recto
+      const len = seg[1];
+      const n = Math.max(1, Math.round(len / step));
+      for (let k = 1; k <= n; k++) {
+        points.push(new THREE.Vector3(
+          x + (Math.sin(th) * len * k) / n,
+          0,
+          z - (Math.cos(th) * len * k) / n
+        ));
+      }
+      dist += len;
     }
 
-    const last = out[out.length - 1];
+    const last = points[points.length - 1];
     x = last.x;
     z = last.z;
-    if (seg[0] !== 'line') th += seg[2];
+    segInfo.push({ type, startIdx, endIdx: points.length - 1, startDist, endDist: dist });
   }
-  return out;
+  return { points, segInfo };
+}
+
+/** Aplica una elevación suave (colinas) a los puntos de control, sin tocar salida/meta. */
+function applyElevation(points) {
+  const n = points.length;
+  const phase = Math.random() * Math.PI * 2;
+  const amp = CFG.elevAmp;
+  const wav = CFG.elevWavelength;
+  let dist = 0;
+  for (let i = 0; i < n; i++) {
+    if (i > 0) dist += Math.hypot(points[i].x - points[i - 1].x, points[i].z - points[i - 1].z);
+    const t = i / Math.max(1, n - 1);
+    const gate = smoothstep(0, 0.14, t) * smoothstep(0, 0.14, 1 - t);
+    points[i].y = amp * Math.sin((dist / wav) * Math.PI * 2 + phase) * gate;
+  }
 }
 
 /**
- * Trazado aleatorio: rectas y curvas encadenadas, sin girar más de 62° respecto
- * a la salida para que la pista siempre avance "hacia el fondo".
- * @param {() => number} rand  generador de números en [0,1)
- * @param {number} target      longitud aproximada del recorrido
+ * Trazado aleatorio: rectas, curvas suaves, rampas de salto y túneles
+ * encadenados, sin girar más de 62° respecto a la salida.
  */
-function randomControlPoints(rand, target = 46) {
+function randomSegments(rand, target = 46) {
   const pick = (a, b) => a + rand() * (b - a);
   const limit = THREE.MathUtils.degToRad(62);
   const segs = [];
@@ -820,7 +869,7 @@ function randomControlPoints(rand, target = 46) {
   let length = 0;
   let curves = 0;
 
-  const lead = pick(6.5, 8); // recta de salida (más larga: la pista es ancha)
+  const lead = pick(6.5, 8);
   segs.push(['line', lead]);
   length += lead;
 
@@ -828,11 +877,9 @@ function randomControlPoints(rand, target = 46) {
     const wantsCurve = curves < 2 || rand() < (length < target ? 0.58 : 0.2);
 
     if (wantsCurve) {
-      // radios generosos: con la pista ancha, curvas cerradas se comerían el muro
       const R = pick(9, 15);
       const half = THREE.MathUtils.degToRad(pick(20, 44));
 
-      // sentido de giro que mantenga el rumbo dentro del límite
       const canLeft = Math.abs(th + half) <= limit;
       const canRight = Math.abs(th - half) <= limit;
       let dir;
@@ -846,20 +893,31 @@ function randomControlPoints(rand, target = 46) {
       th += dir * half;
       curves += 1;
     } else {
-      const len = pick(4, 7);
-      segs.push(['line', len]);
-      length += len;
+      const r = rand();
+      if (r < 0.16) {
+        const len = pick(6, 8);
+        segs.push(['tunnel', len]);
+        length += len;
+      } else if (r < 0.34) {
+        const len = pick(5, 7);
+        segs.push(['ramp', len]);
+        length += len;
+      } else {
+        const len = pick(4, 7);
+        segs.push(['line', len]);
+        length += len;
+      }
     }
   }
 
-  segs.push(['line', pick(7, 9)]); // recta final para la meta
-  return pathControlPoints(segs, 2.2);
+  segs.push(['line', pick(7, 9)]);
+  return segs;
 }
 
 /**
- * Mide la pista: longitud, radio de curvatura mínimo y separación mínima entre
- * tramos que no son contiguos. Solo se comparan puntos separados al menos
- * 1.6 × `needGap` a lo largo de la pista (si no, se mediría la propia pista).
+ * Mide la pista en el plano horizontal: longitud, radio de curvatura mínimo y
+ * separación mínima entre tramos no contiguos (así la elevación no altera la
+ * validación del trazado).
  */
 function analyzePath(pts, needGap = 4.8) {
   const N = pts.length - 1;
@@ -867,13 +925,15 @@ function analyzePath(pts, needGap = 4.8) {
   const b = new THREE.Vector3();
 
   let length = 0;
-  for (let i = 1; i <= N; i++) length += pts[i].distanceTo(pts[i - 1]);
+  for (let i = 1; i <= N; i++) {
+    length += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+  }
   const ds = length / Math.max(1, N);
 
   let minR = Infinity;
   for (let i = 1; i < N; i++) {
-    a.subVectors(pts[i], pts[i - 1]);
-    b.subVectors(pts[i + 1], pts[i]);
+    a.set(pts[i].x - pts[i - 1].x, 0, pts[i].z - pts[i - 1].z);
+    b.set(pts[i + 1].x - pts[i].x, 0, pts[i + 1].z - pts[i].z);
     const ang = a.angleTo(b);
     if (ang > 1e-6) minR = Math.min(minR, ds / ang);
   }
@@ -882,103 +942,143 @@ function analyzePath(pts, needGap = 4.8) {
   let minGap = Infinity;
   for (let i = 0; i <= N; i += 4) {
     for (let j = i + skip; j <= N; j += 4) {
-      const d = pts[i].distanceTo(pts[j]);
+      const d = Math.hypot(pts[i].x - pts[j].x, pts[i].z - pts[j].z);
       if (d < minGap) minGap = d;
     }
   }
   return { length, minR, minGap };
 }
 
+/** Asigna a cada muestra de la spline el tipo de tramo al que pertenece. */
+function sampleTypes(pts, segInfo, N) {
+  const dists = new Array(N + 1).fill(0);
+  for (let i = 1; i <= N; i++) {
+    dists[i] = dists[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+  }
+  const total = dists[N] || 1;
+  const controlTotal = segInfo.length ? segInfo[segInfo.length - 1].endDist : 1;
+  const scale = total / Math.max(1e-6, controlTotal);
+
+  const types = new Array(N + 1).fill('line');
+  for (let i = 0; i <= N; i++) {
+    const d = dists[i];
+    for (const s of segInfo) {
+      if (d >= s.startDist * scale && d < s.endDist * scale) {
+        types[i] = s.type;
+        break;
+      }
+    }
+  }
+  return { types, dists };
+}
+
 /* ============================================================== LA PISTA */
 function buildTrack() {
-  // Con la pista ancha (media anchura 3.2) las curvas tienen que ser amplias y
-  // los tramos no contiguos deben quedar lejos, o los muros se pisarían.
   const RULES = { minRadius: 8.2, minGap: 9.6, minLength: 44, maxLength: 62 };
-  let pts = null;
-  let curve = null;
+  let chosen = null;
 
   // Prueba trazados aleatorios hasta que uno cumpla las reglas.
-  for (let attempt = 0; attempt < 60 && !pts; attempt++) {
-    const c = new THREE.CatmullRomCurve3(
-      randomControlPoints(Math.random),
-      false,
-      'catmullrom',
-      0.5
-    );
-    const p = c.getSpacedPoints(CFG.samples);
-    const info = analyzePath(p, RULES.minGap);
+  for (let attempt = 0; attempt < 60 && !chosen; attempt++) {
+    const segs = randomSegments(Math.random, 46);
+    const { points, segInfo } = pathPointsAndSegs(segs, 2.2);
+    applyElevation(points);
+    const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.5);
+    const pts = curve.getSpacedPoints(CFG.samples);
+    const info = analyzePath(pts, RULES.minGap);
     if (
       info.minR >= RULES.minRadius &&
       info.minGap >= RULES.minGap &&
       info.length >= RULES.minLength &&
       info.length <= RULES.maxLength
     ) {
-      pts = p;
-      curve = c;
+      chosen = { pts, curve, segInfo };
     }
   }
 
-  // Reserva: trazado fijo suave, siempre válido (ancho y con curvas amplias).
-  if (!pts) {
-    curve = new THREE.CatmullRomCurve3(
-      pathControlPoints([
-        ['line', 8],
-        ['arc', 11, 0.5],
-        ['line', 9],
-        ['arc', 11, -1],
-        ['line', 9],
-        ['arc', 11, 0.5],
-        ['line', 9],
-      ]),
-      false,
-      'catmullrom',
-      0.5
-    );
-    pts = curve.getSpacedPoints(CFG.samples);
+  // Reserva: trazado fijo suave, siempre válido.
+  if (!chosen) {
+    const segs = [
+      ['line', 8],
+      ['arc', 11, 0.5],
+      ['line', 9],
+      ['arc', 11, -1],
+      ['line', 9],
+      ['arc', 11, 0.5],
+      ['line', 9],
+      ['line', 7],
+    ];
+    const { points, segInfo } = pathPointsAndSegs(segs, 2.2);
+    applyElevation(points);
+    const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.5);
+    const pts = curve.getSpacedPoints(CFG.samples);
+    chosen = { pts, curve, segInfo };
   }
 
+  const { pts, curve, segInfo } = chosen;
   const N = CFG.samples;
+
+  // Tangentes horizontales, normales laterales y peralte por muestra.
   const tan = [];
   const nrm = [];
-
+  const bank = [];
   for (let i = 0; i <= N; i++) {
     const a = pts[Math.max(0, i - 1)];
     const b = pts[Math.min(N, i + 1)];
     const t = new THREE.Vector3(b.x - a.x, 0, b.z - a.z).normalize();
     tan.push(t);
-    nrm.push(new THREE.Vector3(-t.z, 0, t.x)); // perpendicular en el plano XZ
+    nrm.push(new THREE.Vector3(-t.z, 0, t.x));
   }
+
+  const curv = new Array(N + 1).fill(0);
+  for (let i = 1; i < N; i++) {
+    const a = tan[i - 1];
+    const b = tan[i + 1];
+    const cross = a.x * b.z - a.z * b.x;
+    const dot = a.x * b.x + a.z * b.z;
+    curv[i] = Math.atan2(cross, dot);
+  }
+  let bs = 0;
+  for (let i = 0; i <= N; i++) {
+    const target = clamp(-curv[i] * CFG.bankGain, -CFG.maxBank, CFG.maxBank);
+    bs += (target - bs) * 0.12; // filtro para que el peralte entre suave
+    bank.push(bs);
+  }
+
+  // Tipo de tramo por muestra (para túneles, rampas y decoración).
+  const { types } = sampleTypes(pts, segInfo, N);
+  const tunnelFlag = new Array(N + 1).fill(0);
+  for (let i = 0; i <= N; i++) if (types[i] === 'tunnel') tunnelFlag[i] = 1;
 
   const group = new THREE.Group();
   scene.add(group);
 
   const M = getTrackMaterials();
 
-  // Plataforma bajo la pista (da sensación de tablero)
+  // Plataforma bajo la pista
   const base = new THREE.Mesh(
-    ribbonGeometry(pts, nrm, 0, CFG.halfWidth + 0.5, -0.16),
+    ribbonGeometry(pts, nrm, bank, 0, CFG.halfWidth + 0.5, -0.16),
     M.base
   );
   base.receiveShadow = true;
   group.add(base);
 
   // Superficie de juego
-  const road = new THREE.Mesh(ribbonGeometry(pts, nrm, 0, CFG.halfWidth, 0), M.road);
+  const road = new THREE.Mesh(ribbonGeometry(pts, nrm, bank, 0, CFG.halfWidth, 0), M.road);
   road.receiveShadow = true;
   group.add(road);
 
-  // Paredes laterales
+  // Paredes laterales y filo luminoso
   for (const side of [1, -1]) {
-    const wall = new THREE.Mesh(wallGeometry(pts, nrm, side), M.wall);
+    const wall = new THREE.Mesh(wallGeometry(pts, nrm, bank, side), M.wall);
     wall.castShadow = true;
     wall.receiveShadow = true;
     group.add(wall);
 
-    // filo luminoso en el remate superior
     const top = new THREE.Mesh(
       ribbonGeometry(
         pts,
         nrm,
+        bank,
         side * (CFG.halfWidth + CFG.wallThickness * 0.5),
         CFG.wallThickness * 0.55,
         CFG.wallHeight + 0.004
@@ -998,7 +1098,7 @@ function buildTrack() {
       ),
       M.wall
     );
-    cap.position.set(pts[idx].x, CFG.wallHeight / 2, pts[idx].z);
+    cap.position.set(pts[idx].x, pts[idx].y + CFG.wallHeight / 2, pts[idx].z);
     cap.rotation.y = Math.atan2(tan[idx].x, tan[idx].z);
     cap.castShadow = true;
     cap.receiveShadow = true;
@@ -1009,10 +1109,9 @@ function buildTrack() {
   const holeIdx = N - CFG.holeOffset;
   const holePos = pts[holeIdx].clone();
 
-  const matHole = M.hole;
-  const disc = new THREE.Mesh(new THREE.CircleGeometry(CFG.holeRadius, 48), matHole);
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(CFG.holeRadius, 48), M.hole);
   disc.rotation.x = -Math.PI / 2;
-  disc.position.set(holePos.x, 0.014, holePos.z);
+  disc.position.set(holePos.x, holePos.y + 0.014, holePos.z);
   group.add(disc);
 
   const ring = new THREE.Mesh(
@@ -1020,32 +1119,35 @@ function buildTrack() {
     M.ring
   );
   ring.rotation.x = Math.PI / 2;
-  ring.position.set(holePos.x, 0.03, holePos.z);
+  ring.position.set(holePos.x, holePos.y + 0.03, holePos.z);
   group.add(ring);
 
-  holeLight.position.set(holePos.x, 1.1, holePos.z);
+  holeLight.position.set(holePos.x, holePos.y + 1.1, holePos.z);
 
   /* ---------------------------------------------------------- BACHES */
-  // Distancia media entre muestras: sirve para separar los baches en unidades.
   let pathLen = 0;
   for (let i = 1; i <= N; i++) pathLen += pts[i].distanceTo(pts[i - 1]);
-  const potholes = buildPotholes(group, pts, nrm, N, pathLen / Math.max(1, N), M);
+  const ds = pathLen / Math.max(1, N);
+  const potholes = buildPotholes(group, pts, nrm, N, ds, M, bank);
 
-  return { pts, tan, nrm, N, holePos, holeIdx, ring, curve, group, potholes };
+  /* ------------------------------------------ TÚNELES, RAMPAS, DECORACIÓN */
+  buildTunnels(group, pts, nrm, bank, N, types, M);
+  const ramps = buildRamps(group, pts, nrm, tan, N, types, M);
+  decorate(group, pts, nrm, N, tunnelFlag, M, ds);
+
+  return { pts, tan, nrm, bank, N, holePos, holeIdx, ring, curve, group, potholes, tunnelFlag, ramps };
 }
 
 /**
  * Geometría de un resalte: una loma del terreno (no una bola). El perfil es un
  * coseno `y = height * (1 + cos(π·t)) / 2`, así la pendiente llega a cero en el
- * borde y el montículo se funde con el asfalto. El borde además ondula un poco
- * (solo en radio: la altura no cambia y la chapa no se despega) y el color va
- * por vértice, oscuro en la base y claro en la cima, para que se lea la subida.
+ * borde y el montículo se funde con el asfalto.
  */
 function moundGeometry(radius, height, squash) {
   const RINGS = 9;
   const SEGS = 40;
-  const low = new THREE.Color(0x272e3a); // base: asfalto en sombra
-  const high = new THREE.Color(0x6d7a92); // cima: asfalto iluminado
+  const low = new THREE.Color(0x272e3a);
+  const high = new THREE.Color(0x6d7a92);
   const c = new THREE.Color();
 
   const shade = (y, mottle) => {
@@ -1061,7 +1163,7 @@ function moundGeometry(radius, height, squash) {
 
   for (let i = 1; i <= RINGS; i++) {
     const t = i / RINGS;
-    const y = height * 0.5 * (1 + Math.cos(Math.PI * t)); // 0 en el borde, height en la cima
+    const y = height * 0.5 * (1 + Math.cos(Math.PI * t));
     for (let s = 0; s < SEGS; s++) {
       const a = (s / SEGS) * Math.PI * 2;
       const wobble =
@@ -1072,11 +1174,9 @@ function moundGeometry(radius, height, squash) {
     }
   }
 
-  // abanico del centro al primer anillo
   for (let s = 0; s < SEGS; s++) {
     idx.push(0, 1 + ((s + 1) % SEGS), 1 + s);
   }
-  // el resto de anillos
   for (let i = 1; i < RINGS; i++) {
     const base = 1 + (i - 1) * SEGS;
     const next = base + SEGS;
@@ -1098,45 +1198,40 @@ function moundGeometry(radius, height, squash) {
 }
 
 /**
- * Reparte resaltes por el recorrido: montículos de asfalto elevado con la base
- * de tierra pisada. Nunca pisan la salida ni la meta, y guardan sitio entre
- * ellos. Devuelve lo que usan la física y la altura del terreno: `pos`,
- * `radius`, `height`, `squash` y `tilt`.
+ * Reparte resaltes por el recorrido en la superficie real de la pista (con su
+ * elevación) y devuelve lo que usan la física y la altura del terreno.
  */
-function buildPotholes(group, pts, nrm, N, ds, M) {
+function buildPotholes(group, pts, nrm, N, ds, M, bank) {
   const list = [];
   const step = Math.max(2, Math.round(CFG.potholeSpacing / Math.max(1e-6, ds)));
-  const clearance = Math.ceil(3.4 / Math.max(1e-6, ds)); // hueco junto a salida y meta
+  const clearance = Math.ceil(3.4 / Math.max(1e-6, ds));
   const from = CFG.startIndex + clearance;
   const to = N - CFG.holeOffset - clearance;
   if (to - from < step) return list;
 
   for (let i = from; i <= to && list.length < CFG.potholeCap; i += step) {
-    // desfase para que no queden todos a la misma altura del recorrido
     const idx = clamp(Math.round(i + (Math.random() - 0.5) * step * 0.6), from, to);
-    const radius = 0.75 + Math.random() * 0.7; // base ancha: se lee como loma del terreno
-    const height = CFG.potholeHeight * (0.85 + radius * 0.25); // 0.41-0.49 unidades
+    const radius = 0.75 + Math.random() * 0.7;
+    const height = CFG.potholeHeight * (0.85 + radius * 0.25);
 
-    // dentro de la calzada, sin comerse los muros
     const latLimit = Math.max(0.2, CFG.halfWidth - radius - 0.55);
     const lat = (Math.random() * 2 - 1) * latLimit;
     const c = pts[idx];
     const n = nrm[idx];
+    const b = (bank && bank[idx]) || 0;
+    const baseY = c.y + lat * Math.sin(b); // el montículo se apoya en la calzada peraltada
     const pos = new THREE.Vector3(c.x + n.x * lat, 0, c.z + n.z * lat);
 
-    // forma irregular (siempre dentro del radio que usa la física)
     const squash = 0.72 + Math.random() * 0.3;
     const tilt = Math.random() * Math.PI;
 
-    // el montículo: la elevación del terreno que la chapa sube
     const mound = new THREE.Mesh(moundGeometry(radius, height, squash), M.mound);
-    mound.position.set(pos.x, 0.004, pos.z);
+    mound.position.set(pos.x, baseY + 0.004, pos.z);
     mound.rotation.y = tilt;
     mound.castShadow = true;
     mound.receiveShadow = true;
     group.add(mound);
 
-    // base de tierra pisada: ata el montículo al asfalto
     const skirt = new THREE.Mesh(
       new THREE.TorusGeometry(radius * 0.94, 0.035, 8, 34),
       M.moundRim
@@ -1144,10 +1239,9 @@ function buildPotholes(group, pts, nrm, N, ds, M) {
     skirt.rotation.x = Math.PI / 2;
     skirt.rotation.z = tilt;
     skirt.scale.set(1, squash, 1);
-    skirt.position.set(pos.x, 0.012, pos.z);
+    skirt.position.set(pos.x, baseY + 0.012, pos.z);
     group.add(skirt);
 
-    // piedras sueltas al pie del resalte
     const chunks = 2 + Math.floor(Math.random() * 3);
     for (let k = 0; k < chunks; k++) {
       const ang = (k / chunks) * Math.PI * 2 + Math.random() * 0.9;
@@ -1156,7 +1250,7 @@ function buildPotholes(group, pts, nrm, N, ds, M) {
         new THREE.DodecahedronGeometry(0.03 + Math.random() * 0.04, 0),
         M.rubble
       );
-      chunk.position.set(pos.x + Math.cos(ang) * rad, 0.024, pos.z + Math.sin(ang) * rad);
+      chunk.position.set(pos.x + Math.cos(ang) * rad, baseY + 0.024, pos.z + Math.sin(ang) * rad);
       chunk.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
       group.add(chunk);
     }
@@ -1168,10 +1262,223 @@ function buildPotholes(group, pts, nrm, N, ds, M) {
 }
 
 /**
+ * Techo en arco de medio punto sobre un tramo de túnel. Semi-transparente para
+ * que la cámara cenital siga viendo la calzada.
+ */
+function tunnelGeometry(pts, nrm, bank, from, to) {
+  const pos = [];
+  const idx = [];
+  const SEG = 14;
+  const H = CFG.tunnelHeight;
+  const hw = CFG.halfWidth;
+  let r = 0;
+
+  for (let i = from; i <= to; i++, r++) {
+    const p = pts[i];
+    const n = nrm[i];
+    const b = bank[i] || 0;
+    const cosB = Math.cos(b);
+    const sinB = Math.sin(b);
+    for (let s = 0; s <= SEG; s++) {
+      const a = (s / SEG) * Math.PI;
+      const lat = Math.cos(a) * hw;
+      const up = Math.sin(a) * H;
+      const horiz = lat * cosB;
+      const y = p.y + lat * sinB + up;
+      pos.push(p.x + n.x * horiz, y, p.z + n.z * horiz);
+    }
+    if (r > 0) {
+      for (let s = 0; s < SEG; s++) {
+        const a = (r - 1) * (SEG + 1) + s;
+        const b2 = (r - 1) * (SEG + 1) + s + 1;
+        const c = r * (SEG + 1) + s;
+        const d = r * (SEG + 1) + s + 1;
+        idx.push(a, c, b2, b2, c, d);
+      }
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Cuña de salto: sube en +Z local (dirección de avance) para lanzar la chapa. */
+function rampGeometry(width, length, height) {
+  const w = width / 2;
+  const l = length / 2;
+  const h = height;
+  const v = [
+    -w, 0, -l,  // 0
+    w, 0, -l,   // 1
+    -w, 0, l,   // 2
+    w, 0, l,    // 3
+    -w, h, l,   // 4
+    w, h, l,    // 5
+  ];
+  const idx = [
+    0, 1, 5, 0, 5, 4, // rampa superior
+    2, 4, 3, 3, 4, 5, // cara frontal
+    0, 4, 2,          // lateral izquierdo
+    1, 3, 5,          // lateral derecho
+    0, 2, 1, 1, 2, 3, // base
+  ];
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Construye los túneles de los tramos marcados (arco translúcido + luces). */
+function buildTunnels(group, pts, nrm, bank, N, types, M) {
+  let i = 0;
+  while (i <= N) {
+    if (types[i] === 'tunnel') {
+      let j = i;
+      while (j <= N && types[j] === 'tunnel') j++;
+      const from = i;
+      const to = Math.min(N, j - 1);
+      if (to - from >= 3) {
+        const mesh = new THREE.Mesh(tunnelGeometry(pts, nrm, bank, from, to), M.tunnel);
+        mesh.renderOrder = 2;
+        group.add(mesh);
+
+        const every = Math.max(6, Math.round((to - from) / 3));
+        for (let k = from + 2; k <= to - 2; k += every) {
+          const L = new THREE.PointLight(0xffd9a0, 8, 12, 2);
+          L.position.set(pts[k].x, pts[k].y + 2.4, pts[k].z);
+          group.add(L);
+        }
+      }
+      i = j;
+    } else {
+      i++;
+    }
+  }
+}
+
+/** Construye las rampas de salto de los tramos marcados y devuelve sus datos. */
+function buildRamps(group, pts, nrm, tan, N, types, M) {
+  const ramps = [];
+  let i = 0;
+  while (i <= N) {
+    if (types[i] === 'ramp') {
+      let j = i;
+      while (j <= N && types[j] === 'ramp') j++;
+      const from = i;
+      const to = Math.min(N, j - 1);
+      if (to - from >= 2) {
+        const c = Math.round((from + to) / 2);
+        const p = pts[c];
+        const t = tan[c];
+        const length = Math.min(3.4, (to - from) * 0.4 + 1.4);
+        const width = CFG.halfWidth * 1.3;
+        const height = CFG.rampHeight;
+
+        const mesh = new THREE.Mesh(rampGeometry(width, length, height), M.ramp);
+        mesh.position.set(p.x, p.y, p.z);
+        mesh.rotation.y = Math.atan2(t.x, t.z);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+
+        ramps.push({ pos: new THREE.Vector3(p.x, p.y, p.z), dir: t.clone(), width, length, inside: false });
+      }
+      i = j;
+    } else {
+      i++;
+    }
+  }
+  return ramps;
+}
+
+/** Añade un InstancedMesh con la posición/rotación/escala que define `setFn`. */
+function addInstanced(group, geo, mat, items, setFn) {
+  if (!items.length) return null;
+  const mesh = new THREE.InstancedMesh(geo, mat, items.length);
+  const dummy = new THREE.Object3D();
+  items.forEach((it, k) => {
+    setFn(dummy, it);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(k, dummy.matrix);
+  });
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  group.add(mesh);
+  return mesh;
+}
+
+/** Decoración procedural por tramos: árboles, rocas, postes y vallas a los lados. */
+function decorate(group, pts, nrm, N, tunnelFlag, M, ds) {
+  const trees = [];
+  const rocks = [];
+  const posts = [];
+  const fences = [];
+  const step = Math.max(1, Math.round(CFG.decorSpacing / Math.max(1e-6, ds)));
+  let side = 1;
+
+  for (let i = Math.round(6 / Math.max(1e-6, ds)); i < N - 6; i += step) {
+    if (tunnelFlag[i]) continue; // no decorar dentro del túnel
+    const p = pts[i];
+    const n = nrm[i];
+    const off = CFG.halfWidth + CFG.decorOffset + Math.random() * 2.2;
+    const lat = side * off;
+    const x = p.x + n.x * lat;
+    const z = p.z + n.z * lat;
+    const y = p.y;
+
+    const r = Math.random();
+    if (r < 0.5) {
+      trees.push({ x, y, z, s: 0.8 + Math.random() * 0.7, ry: Math.random() * Math.PI * 2 });
+    } else if (r < 0.72) {
+      rocks.push({ x, y, z, s: 0.5 + Math.random() * 0.8, ry: Math.random() * Math.PI * 2 });
+    } else if (r < 0.88) {
+      posts.push({ x, y, z });
+    } else {
+      fences.push({ x, y, z, ry: Math.atan2(n.z * side, n.x * side) });
+    }
+    side *= -1;
+  }
+
+  addInstanced(group, new THREE.CylinderGeometry(0.14, 0.18, 1.2, 6), M.treeTrunk, trees, (d, it) => {
+    d.position.set(it.x, it.y + 0.6 * it.s, it.z);
+    d.rotation.set(0, it.ry, 0);
+    d.scale.setScalar(it.s);
+  });
+  addInstanced(group, new THREE.ConeGeometry(0.95, 2.4, 7), M.treeLeaf, trees, (d, it) => {
+    d.position.set(it.x, it.y + 1.2 * it.s + 1.0 * it.s, it.z);
+    d.rotation.set(0, it.ry, 0);
+    d.scale.setScalar(it.s);
+  });
+  addInstanced(group, new THREE.DodecahedronGeometry(0.5, 0), M.rock, rocks, (d, it) => {
+    d.position.set(it.x, it.y + 0.25 * it.s, it.z);
+    d.rotation.set(it.ry, it.ry * 1.7, 0);
+    d.scale.set(it.s, it.s * 0.8, it.s);
+  });
+  addInstanced(group, new THREE.CylinderGeometry(0.06, 0.08, 3.0, 6), M.post, posts, (d, it) => {
+    d.position.set(it.x, it.y + 1.5, it.z);
+    d.rotation.set(0, 0, 0);
+    d.scale.setScalar(1);
+  });
+  addInstanced(group, new THREE.SphereGeometry(0.16, 10, 10), M.postLamp, posts, (d, it) => {
+    d.position.set(it.x, it.y + 3.05, it.z);
+    d.rotation.set(0, 0, 0);
+    d.scale.setScalar(1);
+  });
+  addInstanced(group, new THREE.BoxGeometry(1.6, 0.7, 0.1), M.fence, fences, (d, it) => {
+    d.position.set(it.x, it.y + 0.35, it.z);
+    d.rotation.set(0, it.ry, 0);
+    d.scale.setScalar(1);
+  });
+}
+
+/**
  * Altura del terreno en un punto (0 = asfalto liso). Los resaltes son la única
- * elevación de la pista: la chapa sube por ellos como por un badén. Usa el
- * mismo perfil que la malla (`height * (1 + cos(π·t)) / 2`, con t la distancia
- * normalizada dentro de la elipse girada) para que la chapa no flote ni se hunda.
+ * elevación añadida sobre la base de la pista; usa el mismo perfil que la malla.
  */
 function terrainLiftAt(x, z) {
   const list = TRACK && TRACK.potholes;
@@ -1183,9 +1490,8 @@ function terrainLiftAt(x, z) {
     const dx = x - m.pos.x;
     const dz = z - m.pos.z;
     const reach = m.radius * Math.max(1, m.squash);
-    if (dx * dx + dz * dz > reach * reach) continue; // no llega al resalte
+    if (dx * dx + dz * dz > reach * reach) continue;
 
-    // al espacio del montículo (girado por tilt y aplastado por squash)
     const cs = Math.cos(m.tilt);
     const sn = Math.sin(m.tilt);
     const ex = dx * cs + dz * sn;
@@ -1197,6 +1503,20 @@ function terrainLiftAt(x, z) {
     lift = Math.max(lift, m.height * 0.5 * (1 + Math.cos(Math.PI * t)));
   }
   return lift;
+}
+
+/**
+ * Altura absoluta de la superficie de la pista en un punto: elevación base +
+ * peralte lateral + resaltes. Es la referencia que sigue la chapa cuando rueda.
+ */
+function surfaceHeightAt(x, z) {
+  if (!TRACK) return 0;
+  const i = clamp(state.nearest, 0, TRACK.N);
+  const p = TRACK.pts[i];
+  const n = TRACK.nrm[i];
+  const b = TRACK.bank[i] || 0;
+  const lat = (x - p.x) * n.x + (z - p.z) * n.z;
+  return p.y + lat * Math.sin(b) + terrainLiftAt(x, z);
 }
 
 /** Libera la geometría de la pista anterior (los materiales se reutilizan). */
@@ -1251,7 +1571,6 @@ function createChapa() {
   body.receiveShadow = true;
   g.add(body);
 
-  // borde rizado del tapón
   const rim = new THREE.Mesh(
     new THREE.TorusGeometry(R * 0.95, 0.032, 10, 40),
     new THREE.MeshStandardMaterial({ color: 0xf2f6ff, metalness: 0.95, roughness: 0.2 })
@@ -1261,7 +1580,6 @@ function createChapa() {
   rim.castShadow = true;
   g.add(rim);
 
-  // cara superior
   const top = new THREE.Mesh(
     new THREE.CircleGeometry(R * 0.8, 40),
     new THREE.MeshStandardMaterial({
@@ -1276,7 +1594,6 @@ function createChapa() {
   top.position.y = H * 0.5 + 0.002;
   g.add(top);
 
-  // detalle dorado
   const mark = new THREE.Mesh(
     new THREE.RingGeometry(R * 0.28, R * 0.38, 28),
     new THREE.MeshStandardMaterial({
@@ -1334,10 +1651,10 @@ const state = {
   phase: 'aim', // 'aim' | 'moving' | 'sinking' | 'won'
   sinkT: 0,
   best: 0,
-  bump: 0, // 1 al subir un resalte, baja sola (tumbo de la chapa)
+  bump: 0,
   bumpTilt: new THREE.Vector2(),
-  hop: 0, // altura del salto sobre el asfalto (unidades)
-  hopVel: 0, // velocidad vertical del salto (u/s)
+  hop: 0,
+  hopVel: 0,
 };
 
 const camLook = new THREE.Vector3();
@@ -1345,14 +1662,18 @@ const camLook = new THREE.Vector3();
 function cameraTargets() {
   const i = clamp(state.nearest, 0, TRACK.N);
   const t = TRACK.tan[i];
+  const baseY = TRACK.pts[i].y;
+  const inTunnel = TRACK.tunnelFlag && TRACK.tunnelFlag[i];
+  const back = inTunnel ? 6.0 : 8.2;
+  const height = inTunnel ? 5.0 : 11.6;
   const pos = new THREE.Vector3(
-    state.pos.x - t.x * 8.2,
-    11.6,
-    state.pos.z - t.z * 8.2
+    state.pos.x - t.x * back,
+    baseY + height,
+    state.pos.z - t.z * back
   );
   const look = new THREE.Vector3(
     state.pos.x + t.x * 4.2,
-    0.35,
+    baseY + 0.35,
     state.pos.z + t.z * 4.2
   );
   return { pos, look };
@@ -1388,7 +1709,6 @@ const drag = {
   pointerId: null,
 };
 
-/** Convierte la posición del puntero en un punto del plano de juego (y≈0). */
 function pointerToWorld(ev) {
   const rect = canvas.getBoundingClientRect();
   ndc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1397,14 +1717,13 @@ function pointerToWorld(ev) {
   return raycaster.ray.intersectPlane(aimPlane, hitPoint) ? hitPoint : null;
 }
 
-/** Coloca la flecha según dirección y fuerza (0..1). */
 function updateArrowVisual(dir, force) {
   const length = 0.9 + force * 3.4;
   arrow.shaft.scale.y = length;
   arrow.shaft.position.z = length * 0.5;
   arrow.head.position.z = length + arrow.headLength * 0.5;
 
-  const y = CFG.chapaHeight * 0.75;
+  const y = surfaceHeightAt(state.pos.x, state.pos.z) + CFG.chapaHeight * 0.75;
   arrow.group.position.set(state.pos.x, y, state.pos.z);
   arrow.group.lookAt(state.pos.x + dir.x, y, state.pos.z + dir.z);
 
@@ -1511,10 +1830,9 @@ function syncChapaMesh() {
   chapa.position.x = state.pos.x;
   chapa.position.z = state.pos.z;
   if (state.phase !== 'sinking' && state.phase !== 'won') {
-    // sube por el resalte del terreno y, si el salto la lanza, sigue volando:
-    // manda la altura mayor de las dos (nunca se hunde en el montículo)
-    const ground = terrainLiftAt(state.pos.x, state.pos.z);
-    chapa.position.y = CFG.chapaHeight / 2 + Math.max(ground, state.hop);
+    // superficie real de la pista (elevación + peralte + resaltes) + salto
+    const groundY = surfaceHeightAt(state.pos.x, state.pos.z);
+    chapa.position.y = CFG.chapaHeight / 2 + groundY + state.hop;
   }
   chapa.rotation.x = state.bumpTilt.x * state.bump + state.hopVel * 0.055;
   chapa.rotation.z = state.bumpTilt.y * state.bump;
@@ -1525,7 +1843,7 @@ function updateSink(dt) {
   state.sinkT = Math.min(1, state.sinkT + dt / 0.7);
   const t = state.sinkT;
 
-  chapa.position.y = CFG.chapaHeight / 2 - t * t * 1.5;
+  chapa.position.y = TRACK.holePos.y + CFG.chapaHeight / 2 - t * t * 1.6;
   chapa.rotation.y += dt * 6;
   chapa.scale.setScalar(1 - 0.22 * t);
 
@@ -1604,12 +1922,11 @@ function tick() {
   if (state.phase === 'sinking') {
     updateSink(dt);
   }
-  // el tumbo del resalte se recupera solo
   if (state.bump > 0) {
     state.bump = Math.max(0, state.bump - dt * CFG.bumpRecovery);
   }
 
-  // salto del resalte: sube con el impulso, la gravedad lo devuelve al asfalto
+  // salto (resaltes y rampas): sube con el impulso, la gravedad lo devuelve
   if (state.hop > 0 || state.hopVel > 0) {
     state.hopVel -= CFG.hopGravity * dt;
     state.hop += state.hopVel * dt;
@@ -1623,12 +1940,15 @@ function tick() {
   syncChapaMesh();
   updateCamera(dt);
 
-  // la luz principal y el contraluz siguen a la chapa (pista larga y aleatoria)
-  sun.target.position.set(state.pos.x, 0, state.pos.z - 5);
+  const i = clamp(state.nearest, 0, TRACK.N);
+  const baseY = TRACK.pts[i].y;
+
+  // la luz principal y el contraluz siguen a la chapa (incluida la elevación)
+  sun.target.position.set(state.pos.x, baseY, state.pos.z - 5);
   sun.position.copy(sun.target.position).add(SUN_OFFSET);
   rimLight.position.set(
     state.pos.x + RIM_OFFSET.x,
-    RIM_OFFSET.y,
+    baseY + RIM_OFFSET.y,
     state.pos.z + RIM_OFFSET.z
   );
 
@@ -1656,12 +1976,10 @@ elAgain.addEventListener('click', () => {
 
 elMusic.addEventListener('click', () => {
   AudioKit.ensure();
-  // si aún no estaba sonando (el navegador espera a un gesto), la enciende
   if (Music.timer) Music.stop();
   else Music.start();
 });
 
-/** Pinta el botón de música y recuerda la preferencia. */
 function syncMusicButton() {
   if (!elMusic) return;
   elMusic.classList.toggle('is-off', !Music.enabled);
@@ -1751,7 +2069,6 @@ function resolveWalls() {
   const c = TRACK.pts[i];
   const n = TRACK.nrm[i];
 
-  // --- paredes laterales ---
   const limit = CFG.halfWidth - CFG.chapaRadius - CFG.wallGap;
   const lateral = (p.x - c.x) * n.x + (p.z - c.z) * n.z;
 
@@ -1773,7 +2090,6 @@ function resolveWalls() {
     }
   }
 
-  // --- tapas de inicio y final ---
   const capGap = CFG.chapaRadius + CFG.wallThickness * 0.7;
 
   if (i <= 2) {
@@ -1818,7 +2134,7 @@ function checkHole() {
     state.phase = 'sinking';
     state.sinkT = 0;
     state.vel.set(0, 0, 0);
-    state.hop = 0; // cae al agujero desde el asfalto
+    state.hop = 0;
     state.hopVel = 0;
     AudioKit.blip({ freq: 480, freq2: 70, dur: 0.55, gain: 0.22, type: 'sine' });
   }
@@ -1826,19 +2142,15 @@ function checkHole() {
 
 /**
  * Resaltes: la elevación del terreno hace subir la chapa y, al coronarla, la
- * lanza por el aire con un pequeño acelerón (más bandazo, tumbo y el grito de
- * "¡iuhuuu!"). Mientras vuela pasa por encima de los demás resaltes, y nunca
- * sale de la pista: las paredes mandan.
+ * lanza por el aire con un pequeño acelerón y el grito "¡iuhuuu!".
  */
 function resolvePotholes() {
   const list = TRACK.potholes;
   if (!list || !list.length) return;
-
-  // en el aire la chapa pasa por encima de los resaltes
   if (state.hop > 0.04) return;
 
   const p = state.pos;
-  const bite = CFG.chapaRadius * 0.35; // entra un poco antes de tocar el borde
+  const bite = CFG.chapaRadius * 0.35;
 
   for (let k = 0; k < list.length; k++) {
     const hole = list[k];
@@ -1851,14 +2163,12 @@ function resolvePotholes() {
       hole.inside = false;
       continue;
     }
-    if (hole.inside) continue; // ya venía de dentro: no repite el salto
+    if (hole.inside) continue;
 
-    // primer contacto: la elevación lanza la chapa (salto, acelerón y bandazo)
     hole.inside = true;
     state.potholeHits += 1;
     elPotholes.textContent = String(state.potholeHits);
 
-    // acelerón en la dirección en la que ya va la chapa
     const speed = Math.hypot(state.vel.x, state.vel.z);
     if (speed > 0.05) {
       const boosted = Math.min(CFG.potholeBoostCap, speed * CFG.potholeBoost + 0.4);
@@ -1867,27 +2177,60 @@ function resolvePotholes() {
       state.vel.z *= kb;
     }
 
-    // bandazo hacia fuera (hacia donde pilla la ladera del resalte)
     const d = Math.sqrt(d2) || 1e-6;
     const kick = CFG.potholeKick * (0.55 + Math.random() * 0.75);
     state.vel.x += (dx / d) * kick;
     state.vel.z += (dz / d) * kick;
 
-    // el salto: impulso vertical que la gravedad deshace en el bucle
     state.hopVel = CFG.hopSpeed * (0.9 + Math.random() * 0.35);
     state.bump = 1;
     state.bumpTilt.set((Math.random() * 2 - 1) * 0.5, (Math.random() * 2 - 1) * 0.5);
 
     AudioKit.blip({ freq: 210, freq2: 560, dur: 0.16, gain: 0.15, type: 'triangle' });
-    cheerShout(); // ¡iuhuuu!
+    cheerShout();
+  }
+}
+
+/** Rampas de salto: al entrar con velocidad, lanzan la chapa muy alto. */
+function resolveRamps() {
+  const list = TRACK.ramps;
+  if (!list || !list.length) return;
+  if (state.hop > 0.04) return;
+
+  const p = state.pos;
+  for (let k = 0; k < list.length; k++) {
+    const r = list[k];
+    const dx = p.x - r.pos.x;
+    const dz = p.z - r.pos.z;
+    const along = dx * r.dir.x + dz * r.dir.z;
+    const side = dx * -r.dir.z + dz * r.dir.x;
+    const within =
+      Math.abs(side) < r.width * 0.5 + 0.1 &&
+      along > -r.length * 0.5 &&
+      along < r.length * 0.9;
+
+    if (!within) {
+      r.inside = false;
+      continue;
+    }
+    if (r.inside) continue;
+    r.inside = true;
+
+    const speed = Math.hypot(state.vel.x, state.vel.z);
+    if (speed > 0.6) {
+      state.hopVel = Math.max(state.hopVel, CFG.rampKick);
+      state.hop = Math.max(state.hop, 0.01);
+      state.bump = 1;
+      state.bumpTilt.set((Math.random() * 2 - 1) * 0.4, (Math.random() * 2 - 1) * 0.4);
+      AudioKit.blip({ freq: 260, freq2: 620, dur: 0.18, gain: 0.16, type: 'triangle' });
+      cheerShout();
+    }
   }
 }
 
 /**
- * Red de seguridad: pase lo que pase (rebotes, bandazos de los resaltes) la chapa
- * se queda siempre dentro del recorrido. Busca la muestra más cercana de toda
- * la pista —la separación mínima entre tramos lo permite— y recorta la
- * desviación lateral y los dos extremos.
+ * Red de seguridad: pase lo que pase, la chapa se queda siempre dentro del
+ * recorrido.
  */
 function containChapa() {
   const p = state.pos;
@@ -1912,7 +2255,6 @@ function containChapa() {
     }
   }
 
-  // extremos: ni por detrás de la salida ni más allá de la meta
   const capGap = CFG.chapaRadius + CFG.wallThickness * 0.7;
 
   const t0 = TRACK.tan[0];
@@ -1968,9 +2310,9 @@ function stepPhysics(dt) {
     state.pos.z += state.vel.z * step;
     resolveWalls();
     resolvePotholes();
+    resolveRamps();
   }
 
-  // la chapa no se sale del recorrido aunque la física haga cosas raras
   containChapa();
 
   if (Math.hypot(state.vel.x, state.vel.z) < 0.06) {

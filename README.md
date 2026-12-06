@@ -15,9 +15,9 @@ nueva en cada partida**, mientras suena una **música ambiental relajante** de f
 | Botón **♪** | Silencia o vuelve a poner la música (se recuerda entre partidas) |
 | Botón **Pista nueva** | Pista aleatoria nueva, chapa al inicio y contador a 0 |
 
-* Cada partida tiene un **trazado distinto**: rectas y curvas amplias generadas al azar, con
-  unos 50 unidades de largo. Se descartan los trazados que se pisan o que tienen curvas
-  demasiado cerradas, así que siempre es jugable.
+* Cada partida tiene un **trazado distinto en 3D**: rectas, curvas peraltadas, colinas
+  (desniveles), rampas de salto y túneles, con unos 50 unidades de largo. Se descartan los
+  trazados que se pisan o con curvas demasiado cerradas, así que siempre es jugable.
 * La pista es **el doble de ancha** (6,4 unidades) y va **cerrada por muros y tapas**: la chapa
   no se puede salir del recorrido ni con rebotes ni con bandazos. Además hay una red de
   seguridad que la recoloca dentro si la física se pasa de frenada.
@@ -26,6 +26,12 @@ nueva en cada partida**, mientras suena una **música ambiental relajante** de f
   dirección en la que iba y un bandazo hacia un lado, y se oye un grito de alegría **"¡iuhuuu!"**
   (voz del sistema o sintetizada, ver abajo). Mientras vuela pasa por encima de los demás
   resaltes. El HUD lleva la cuenta (**Resaltes**) y sale en la tarjeta de victoria.
+* Las curvas van **peraltadas** (se inclinan hacia el interior) y el trazado tiene **colinas**:
+  la chapa sube y baja siguiendo la elevación real de la pista.
+* Las **rampas de salto** son cuñas que lanzan la chapa muy alto al entrar con velocidad, y los
+  **túneles** son arcos translúcidos con luces interiores que no tapan la vista.
+* A los lados del recorrido se genera **decoración procedural** por tramos (árboles, rocas,
+  postes y vallas) con `InstancedMesh`, siempre fuera de la calzada.
 * La cámara sigue a la chapa y se orienta con la pista, así que **arrastrar hacia arriba
   en pantalla siempre es "hacia delante"** por la pista.
 * Los rebotes en las paredes frenan la chapa (restitución 0,55) y la pista tiene rozamiento:
@@ -77,14 +83,17 @@ Dentro del `<script>` de `index.html`:
 | --- | --- |
 | `CFG` | Ajustes: ancho, rozamiento, velocidad máxima, rebote, radio del agujero… |
 | `ribbonGeometry` / `wallGeometry` | Generan la pista y las paredes a partir de la spline |
-| `pathControlPoints()` / `randomControlPoints()` | Trazado: tramos rectos y arcos enlazados, al azar |
-| `analyzePath()` | Mide largo, radio mínimo y separación entre tramos (valida el trazado) |
-| `buildTrack()` / `newTrack()` | Construyen la pista, la meta y las luces; `newTrack()` cambia de pista |
+| `pathPointsAndSegs()` / `randomSegments()` | Trazado: rectas, curvas, rampas y túneles encadenados al azar |
+| `applyElevation()` | Da altura (colinas) a los puntos del trazado |
+| `analyzePath()` / `sampleTypes()` | Mide largo, radios y separación; etiqueta el tipo de tramo por muestra |
+| `buildTrack()` / `newTrack()` | Construyen la pista 3D (elevación, peralte, meta); `newTrack()` cambia de pista |
+| `buildTunnels()` / `buildRamps()` / `decorate()` | Tramos especiales y decoración procedural por muestras |
 | `createChapa()` / `createArrow()` | Modelos 3D de la chapa y de la flecha de apuntado |
 | `pointerToWorld()` | Convierte el ratón a coordenadas del plano de juego |
 | `resolveWalls()` | Colisiones con paredes laterales y tapas de los extremos |
 | `buildPotholes()` / `resolvePotholes()` | Resaltes: montículos repartidos por el recorrido y el salto que dan a la chapa |
-| `terrainLiftAt()` | Altura del terreno (resaltes) en un punto: la chapa sube por encima de ellos |
+| `resolveRamps()` | Rampas de salto: lanzan la chapa muy alto al entrar con velocidad |
+| `terrainLiftAt()` / `surfaceHeightAt()` | Altura del terreno y de la superficie (elevación + peralte + resaltes) |
 | `AudioKit` / `Voice` | Efectos del tiro, música y el grito "¡iuhuuu!" (voz del sistema o sintetizada) |
 | `containChapa()` | Red de seguridad: devuelve la chapa al recorrido en cada frame |
 | `stepPhysics()` | Rozamiento + integración con subpasos de 1/240 s |
@@ -100,12 +109,20 @@ Casi todo se toca en `CFG`, al principio del `<script>` de `index.html`:
 * `holeRadius` → agujero más o menos generoso.
 * `restitution` → menos rebote = más control, más rebote = más caos.
 
-Para la pista, en `randomControlPoints()` y en `RULES` (dentro de `buildTrack()`):
+Para la pista, en `randomSegments()` y en `RULES` (dentro de `buildTrack()`):
 
 * `target` → largo objetivo del trazado antes de la recta final.
 * `pick(9, 15)` → radio de las curvas (más pequeño = curvas más cerradas).
 * `pick(20, 44)` → ángulo de las curvas en grados.
 * `RULES.minGap` → separación mínima entre tramos (subirlo si quieres pistas más abiertas).
+
+Para la variedad 3D, también en `CFG`:
+
+* `elevAmp` / `elevWavelength` → altura y longitud de las colinas (desniveles).
+* `bankGain` / `maxBank` → cuánto peralte se aplica en las curvas y su máximo.
+* `rampHeight` / `rampKick` → altura de la rampa y fuerza del salto.
+* `tunnelHeight` / `tunnelOpacity` → altura y transparencia del túnel.
+* `decorSpacing` / `decorOffset` → cada cuánto aparece decoración y su margen lateral.
 
 Y para los resaltes, también en `CFG`:
 
