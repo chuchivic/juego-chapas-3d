@@ -1391,7 +1391,14 @@ function buildRamps(group, pts, nrm, tan, N, types, M) {
         mesh.receiveShadow = true;
         group.add(mesh);
 
-        ramps.push({ pos: new THREE.Vector3(p.x, p.y, p.z), dir: t.clone(), width, length, inside: false });
+        ramps.push({
+          pos: new THREE.Vector3(p.x, p.y, p.z),
+          dir: t.clone(),
+          width,
+          length,
+          height,
+          wasInside: false,
+        });
       }
       i = j;
     } else {
@@ -1512,8 +1519,32 @@ function terrainLiftAt(x, z) {
 }
 
 /**
+ * Altura de la superficie de una rampa de salto en un punto (o -Infinity si el
+ * punto queda fuera). La rampa sube desde atrás (0) hasta el borde delantero
+ * (height), igual que su malla, para que la chapa la suba sin atravesarla.
+ */
+function rampTopAt(x, z) {
+  const list = TRACK && TRACK.ramps;
+  if (!list || !list.length) return -Infinity;
+  let best = -Infinity;
+  for (let k = 0; k < list.length; k++) {
+    const r = list[k];
+    const dx = x - r.pos.x;
+    const dz = z - r.pos.z;
+    const along = dx * r.dir.x + dz * r.dir.z;
+    const side = dx * -r.dir.z + dz * r.dir.x;
+    if (Math.abs(side) > r.width * 0.5) continue;
+    if (along < -r.length * 0.5 || along > r.length * 0.5) continue;
+    const t = (along + r.length * 0.5) / r.length;
+    const y = r.pos.y + (r.height || 0) * t;
+    if (y > best) best = y;
+  }
+  return best;
+}
+
+/**
  * Altura absoluta de la superficie de la pista en un punto: elevación base +
- * peralte lateral + resaltes. Es la referencia que sigue la chapa cuando rueda.
+ * peralte lateral + resaltes + rampas. Es la referencia que sigue la chapa.
  */
 function surfaceHeightAt(x, z) {
   if (!TRACK) return 0;
@@ -1522,7 +1553,8 @@ function surfaceHeightAt(x, z) {
   const n = TRACK.nrm[i];
   const b = TRACK.bank[i] || 0;
   const lat = (x - p.x) * n.x + (z - p.z) * n.z;
-  return p.y + lat * Math.sin(b) + terrainLiftAt(x, z);
+  const roadY = p.y + lat * Math.sin(b) + terrainLiftAt(x, z);
+  return Math.max(roadY, rampTopAt(x, z));
 }
 
 /** Libera la geometría de la pista anterior (los materiales se reutilizan). */
@@ -2201,11 +2233,14 @@ function resolvePotholes() {
   }
 }
 
-/** Rampas de salto: al entrar con velocidad, lanzan la chapa muy alto. */
+/**
+ * Rampas de salto: la chapa sube la cuña (su altura ya forma parte de
+ * surfaceHeightAt) y, al rebasar el borde delantero, sale despedida hacia
+ * arriba para pegar un salto grande en lugar de atravesarla.
+ */
 function resolveRamps() {
   const list = TRACK.ramps;
   if (!list || !list.length) return;
-  if (state.hop > 0.04) return;
 
   const p = state.pos;
   for (let k = 0; k < list.length; k++) {
@@ -2214,25 +2249,31 @@ function resolveRamps() {
     const dz = p.z - r.pos.z;
     const along = dx * r.dir.x + dz * r.dir.z;
     const side = dx * -r.dir.z + dz * r.dir.x;
-    const within =
-      Math.abs(side) < r.width * 0.5 + 0.1 &&
-      along > -r.length * 0.5 &&
-      along < r.length * 0.9;
 
-    if (!within) {
-      r.inside = false;
+    const inFootprint =
+      Math.abs(side) < r.width * 0.5 &&
+      along > -r.length * 0.5 &&
+      along <= r.length * 0.5;
+
+    if (inFootprint) {
+      r.wasInside = true;
       continue;
     }
-    if (r.inside) continue;
-    r.inside = true;
 
-    const speed = Math.hypot(state.vel.x, state.vel.z);
-    if (speed > 0.6) {
-      state.hopVel = Math.max(state.hopVel, CFG.rampKick);
-      state.hop = Math.max(state.hop, 0.01);
-      state.bump = 1;
-      state.bumpTilt.set((Math.random() * 2 - 1) * 0.4, (Math.random() * 2 - 1) * 0.4);
-      AudioKit.blip({ freq: 260, freq2: 620, dur: 0.18, gain: 0.16, type: 'triangle' });
+    // Al salir por delante (ya sin apoyo de la cuña) se convierte su altura en
+    // un salto: así la chapa no cae de golpe y vuela mucho más alto.
+    if (r.wasInside && along > r.length * 0.5) {
+      r.wasInside = false;
+      const speed = Math.hypot(state.vel.x, state.vel.z);
+      if (speed > 0.4 && state.hop <= 0.05) {
+        state.hop = Math.max(state.hop, r.height || 0);
+        state.hopVel = Math.max(state.hopVel, CFG.rampKick);
+        state.bump = 1;
+        state.bumpTilt.set((Math.random() * 2 - 1) * 0.4, (Math.random() * 2 - 1) * 0.4);
+        AudioKit.blip({ freq: 260, freq2: 620, dur: 0.18, gain: 0.16, type: 'triangle' });
+      }
+    } else if (along < -r.length * 0.5) {
+      r.wasInside = false;
     }
   }
 }
