@@ -14,7 +14,7 @@
       <div class="hud__left">
         <span class="badge">Tiros <b id="shots">0</b></span>
         <span class="badge badge--soft">Récord <b id="best">—</b></span>
-        <span class="badge badge--soft">Baches <b id="potholes">0</b></span>
+        <span class="badge badge--soft">Resaltes <b id="potholes">0</b></span>
       </div>
       <div class="hud__right">
         <button
@@ -33,14 +33,14 @@
 
     <p class="hint" id="hint">
       Arrastra en la dirección del tiro y suelta: la flecha marca dirección y fuerza &mdash;
-      la pista es ancha, pero no se puede salir &mdash; ¡ojo con los baches!
+      la pista es ancha, pero no se puede salir &mdash; ¡los resaltes te lanzan por el aire!
     </p>
 
     <div class="overlay" id="win" hidden>
       <div class="card">
         <div class="card__emoji">🏆</div>
         <h1>¡Dentro!</h1>
-        <p>Has colado la chapa en <b id="winShots">0</b> tiros y te has comido <b id="winPotholes">0</b> baches.</p>
+        <p>Has colado la chapa en <b id="winShots">0</b> tiros y te has comido <b id="winPotholes">0</b> resaltes.</p>
         <button id="again" class="btn" type="button">Jugar otra vez</button>
       </div>
     </div>
@@ -61,7 +61,7 @@
    · Pulsas, arrastras y sueltas: aparece una flecha que indica la dirección y
      la fuerza del tiro (más larga y más roja = más fuerte).
    · Pista el doble de ancha y cerrada: es imposible salirse del recorrido.
-   · Baches por el trazado: son un salto con un pequeño acelerón (y bandazo).
+   · Resaltes en el terreno: la chapa sube por ellos, salta y se oye un "¡iuhuuu!".
    · Física propia: rozamiento, rebotes en las paredes y caída en el agujero.
    · Música ambiental generada con WebAudio (pads, bajo y kalimba).
    · three.js se carga desde CDN mediante el importmap de index.html.
@@ -89,9 +89,11 @@ const CFG = {
   potholeBoost: 1.18,      // acelerón al pisar un bache (multiplica la velocidad)
   potholeBoostCap: 17.5,   // tope de velocidad después del acelerón (u/s)
   potholeKick: 1.2,        // bandazo lateral del salto (u/s)
-  hopSpeed: 2.9,           // impulso vertical del salto del bache (u/s)
+  hopSpeed: 3.4,           // impulso vertical del salto del resalte (u/s)
   hopGravity: 9.8,         // gravedad que devuelve la chapa al asfalto (u/s²)
-  potholeSpacing: 5.4,     // separación mínima entre baches (unidades)
+  potholeHeight: 0.4,      // altura de los resaltes del terreno (unidades)
+  cheerGain: 0.26,         // volumen del "¡iuhuuu!" sintetizado (0-1)
+  potholeSpacing: 6,       // separación mínima entre baches (unidades)
   potholeCap: 9,           // baches como máximo por pista
   bumpRecovery: 3.4,       // velocidad con la que se recupera del tumbo (1/s)
 };
@@ -196,7 +198,122 @@ const AudioKit = {
     osc.start(t0);
     osc.stop(t0 + dur + 0.03);
   },
+  /**
+   * Voz sintetizada: un "¡iuhuuu!" de grito de alegría. Dos dientes de sierra
+   * desafinados (con vibrato de grito) pasan por tres filtros de formantes, de
+   * modo que la boca se abre de /i/ a /u/ y parece una voz. No hace falta
+   * ningún fichero de audio: va todo generado.
+   */
+  cheer({ gain = CFG.cheerGain } = {}) {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const t0 = ctx.currentTime;
+    const dur = 0.95;
+
+    const out = ctx.createGain();
+    out.gain.setValueAtTime(0.0001, t0);
+    out.gain.exponentialRampToValueAtTime(gain, t0 + 0.06);
+    out.gain.setValueAtTime(gain, t0 + dur * 0.6);
+    out.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    out.connect(ctx.destination);
+
+    // formantes: /i/ al empezar (2200 Hz) y /u/ en el "huuuu" final (780 Hz)
+    const formants = [
+      { q: 8, from: 320, to: 470, g: 0.9 },
+      { q: 10, from: 2200, to: 780, g: 1 },
+      { q: 6, from: 3050, to: 2500, g: 0.4 },
+    ].map(({ q, from, to, g }) => {
+      const f = ctx.createBiquadFilter();
+      f.type = 'bandpass';
+      f.Q.value = q;
+      f.frequency.setValueAtTime(from, t0);
+      f.frequency.linearRampToValueAtTime(to, t0 + dur * 0.72);
+      const vg = ctx.createGain();
+      vg.gain.value = g;
+      f.connect(vg).connect(out);
+      return f;
+    });
+
+    // vibrato de grito (la voz de dibujos animados tiembla)
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 6.4;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 10;
+    lfo.connect(lfoGain);
+    lfo.start(t0);
+    lfo.stop(t0 + dur + 0.05);
+
+    // la garganta: sube de 290 a 470 Hz y cae al final, como un "iu-húuu"
+    [0, 9].forEach((cents) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.detune.value = cents;
+      osc.frequency.setValueAtTime(290, t0);
+      osc.frequency.linearRampToValueAtTime(470, t0 + 0.18);
+      osc.frequency.setValueAtTime(470, t0 + dur * 0.55);
+      osc.frequency.linearRampToValueAtTime(315, t0 + dur);
+      lfoGain.connect(osc.frequency);
+      formants.forEach((f) => osc.connect(f));
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.05);
+    });
+  },
 };
+
+/* ------------------------------------------------------ LA VOZ (grito TTS) */
+/**
+ * Voz del sistema para el "¡iuhuuu!": se usa `speechSynthesis` (la voz del
+ * navegador, sin ficheros) y, si no hay ninguna voz en castellano, se recurre a
+ * la voz sintetizada de `AudioKit.cheer()`.
+ */
+const Voice = {
+  enabled: true,
+  voices: [],
+  refresh() {
+    if (typeof window === 'undefined' || !window.speechSynthesis) return;
+    try {
+      this.voices = window.speechSynthesis.getVoices() || [];
+    } catch (err) {
+      void err;
+      this.voices = [];
+    }
+  },
+  /** Devuelve true si ha podido encargarle el grito a la voz del sistema. */
+  shout(text = '¡Iuhuuu!') {
+    if (!this.enabled || typeof window === 'undefined') return false;
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return false;
+
+    this.refresh();
+    const es = this.voices.find((v) => /^es/i.test(v.lang));
+    if (!es) return false; // sin voz en castellano: mejor el grito sintetizado
+
+    try {
+      const u = new window.SpeechSynthesisUtterance(text);
+      u.voice = es;
+      u.lang = es.lang;
+      u.pitch = 1.9; // agudo: está gritando de alegría
+      u.rate = 1.15;
+      u.volume = 1;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(u);
+      return true;
+    } catch (err) {
+      void err;
+      return false;
+    }
+  },
+};
+
+if (typeof window !== 'undefined' && window.speechSynthesis) {
+  Voice.refresh();
+  window.speechSynthesis.addEventListener?.('voiceschanged', () => Voice.refresh());
+}
+
+/** El grito del salto: voz del sistema si la hay, sintetizada si no. */
+function cheerShout() {
+  if (Voice.shout()) return;
+  AudioKit.cheer();
+}
 
 /* ================================================ MÚSICA (viaje tranquilo) */
 /**
@@ -620,17 +737,17 @@ function getTrackMaterials() {
       roughness: 0.35,
       metalness: 0.8,
     }),
-    pothole: new THREE.MeshStandardMaterial({
-      color: 0x090703,
-      roughness: 0.99,
-      metalness: 0.0,
+    mound: new THREE.MeshStandardMaterial({
+      vertexColors: true, // degradado de asfalto: oscuro en la base, claro arriba
+      roughness: 0.9,
+      metalness: 0.08,
     }),
-    potholeRim: new THREE.MeshStandardMaterial({
-      color: 0x4a4234,
-      emissive: 0x5a3712,
-      emissiveIntensity: 0.35,
-      roughness: 0.88,
-      metalness: 0.18,
+    moundRim: new THREE.MeshStandardMaterial({
+      color: 0x33291c,
+      emissive: 0x2a1c08,
+      emissiveIntensity: 0.28,
+      roughness: 0.95,
+      metalness: 0.05,
     }),
     rubble: new THREE.MeshStandardMaterial({
       color: 0x2a303c,
@@ -918,9 +1035,73 @@ function buildTrack() {
 }
 
 /**
- * Reparte baches por el recorrido: discos de asfalto hundido con borde oxidado y
- * cascotes. Nunca pisa la salida ni la meta, y guarda sitio entre ellos.
- * Devuelve los datos que usa la física (`pos` y `radius`).
+ * Geometría de un resalte: una loma del terreno (no una bola). El perfil es un
+ * coseno `y = height * (1 + cos(π·t)) / 2`, así la pendiente llega a cero en el
+ * borde y el montículo se funde con el asfalto. El borde además ondula un poco
+ * (solo en radio: la altura no cambia y la chapa no se despega) y el color va
+ * por vértice, oscuro en la base y claro en la cima, para que se lea la subida.
+ */
+function moundGeometry(radius, height, squash) {
+  const RINGS = 9;
+  const SEGS = 40;
+  const low = new THREE.Color(0x272e3a); // base: asfalto en sombra
+  const high = new THREE.Color(0x6d7a92); // cima: asfalto iluminado
+  const c = new THREE.Color();
+
+  const shade = (y, mottle) => {
+    const t = Math.pow(clamp(y / Math.max(1e-6, height), 0, 1), 0.7);
+    c.copy(low).lerp(high, t);
+    c.multiplyScalar(1 + mottle);
+    return [c.r, c.g, c.b];
+  };
+
+  const pos = [0, height, 0];
+  const col = shade(height, 0);
+  const idx = [];
+
+  for (let i = 1; i <= RINGS; i++) {
+    const t = i / RINGS;
+    const y = height * 0.5 * (1 + Math.cos(Math.PI * t)); // 0 en el borde, height en la cima
+    for (let s = 0; s < SEGS; s++) {
+      const a = (s / SEGS) * Math.PI * 2;
+      const wobble =
+        1 + (Math.sin(a * 3 + 2.1) * 0.06 + Math.sin(a * 5 - 1.3) * 0.04) * (0.35 + 0.65 * t);
+      const rr = t * radius * wobble;
+      pos.push(Math.cos(a) * rr, y, Math.sin(a) * rr * squash);
+      col.push(...shade(y, Math.sin(a * 4 + t * 3) * 0.07));
+    }
+  }
+
+  // abanico del centro al primer anillo
+  for (let s = 0; s < SEGS; s++) {
+    idx.push(0, 1 + ((s + 1) % SEGS), 1 + s);
+  }
+  // el resto de anillos
+  for (let i = 1; i < RINGS; i++) {
+    const base = 1 + (i - 1) * SEGS;
+    const next = base + SEGS;
+    for (let s = 0; s < SEGS; s++) {
+      const a = base + s;
+      const b = base + ((s + 1) % SEGS);
+      const cc = next + s;
+      const dd = next + ((s + 1) % SEGS);
+      idx.push(a, b, cc, b, dd, cc);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Reparte resaltes por el recorrido: montículos de asfalto elevado con la base
+ * de tierra pisada. Nunca pisan la salida ni la meta, y guardan sitio entre
+ * ellos. Devuelve lo que usan la física y la altura del terreno: `pos`,
+ * `radius`, `height`, `squash` y `tilt`.
  */
 function buildPotholes(group, pts, nrm, N, ds, M) {
   const list = [];
@@ -933,7 +1114,8 @@ function buildPotholes(group, pts, nrm, N, ds, M) {
   for (let i = from; i <= to && list.length < CFG.potholeCap; i += step) {
     // desfase para que no queden todos a la misma altura del recorrido
     const idx = clamp(Math.round(i + (Math.random() - 0.5) * step * 0.6), from, to);
-    const radius = 0.42 + Math.random() * 0.46;
+    const radius = 0.75 + Math.random() * 0.7; // base ancha: se lee como loma del terreno
+    const height = CFG.potholeHeight * (0.85 + radius * 0.25); // 0.41-0.49 unidades
 
     // dentro de la calzada, sin comerse los muros
     const latLimit = Math.max(0.2, CFG.halfWidth - radius - 0.55);
@@ -943,44 +1125,78 @@ function buildPotholes(group, pts, nrm, N, ds, M) {
     const pos = new THREE.Vector3(c.x + n.x * lat, 0, c.z + n.z * lat);
 
     // forma irregular (siempre dentro del radio que usa la física)
-    const squash = 0.72 + Math.random() * 0.24;
+    const squash = 0.72 + Math.random() * 0.3;
     const tilt = Math.random() * Math.PI;
 
-    const pit = new THREE.Mesh(new THREE.CircleGeometry(radius, 26), M.pothole);
-    pit.rotation.x = -Math.PI / 2;
-    pit.rotation.z = tilt;
-    pit.scale.set(1, squash, 1);
-    pit.position.set(pos.x, 0.012, pos.z);
-    group.add(pit);
+    // el montículo: la elevación del terreno que la chapa sube
+    const mound = new THREE.Mesh(moundGeometry(radius, height, squash), M.mound);
+    mound.position.set(pos.x, 0.004, pos.z);
+    mound.rotation.y = tilt;
+    mound.castShadow = true;
+    mound.receiveShadow = true;
+    group.add(mound);
 
-    const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(radius + 0.008, 0.042, 8, 26),
-      M.potholeRim
+    // base de tierra pisada: ata el montículo al asfalto
+    const skirt = new THREE.Mesh(
+      new THREE.TorusGeometry(radius * 0.94, 0.035, 8, 34),
+      M.moundRim
     );
-    rim.rotation.x = Math.PI / 2;
-    rim.rotation.z = tilt;
-    rim.scale.set(1, squash, 1);
-    rim.position.set(pos.x, 0.019, pos.z);
-    group.add(rim);
+    skirt.rotation.x = Math.PI / 2;
+    skirt.rotation.z = tilt;
+    skirt.scale.set(1, squash, 1);
+    skirt.position.set(pos.x, 0.012, pos.z);
+    group.add(skirt);
 
-    // cascotes de asfalto roto alrededor del borde
-    const chunks = 3 + Math.floor(Math.random() * 3);
+    // piedras sueltas al pie del resalte
+    const chunks = 2 + Math.floor(Math.random() * 3);
     for (let k = 0; k < chunks; k++) {
       const ang = (k / chunks) * Math.PI * 2 + Math.random() * 0.9;
-      const rad = radius * (1.06 + Math.random() * 0.3);
+      const rad = radius * (1.05 + Math.random() * 0.22);
       const chunk = new THREE.Mesh(
-        new THREE.DodecahedronGeometry(0.035 + Math.random() * 0.045, 0),
+        new THREE.DodecahedronGeometry(0.03 + Math.random() * 0.04, 0),
         M.rubble
       );
-      chunk.position.set(pos.x + Math.cos(ang) * rad, 0.028, pos.z + Math.sin(ang) * rad);
+      chunk.position.set(pos.x + Math.cos(ang) * rad, 0.024, pos.z + Math.sin(ang) * rad);
       chunk.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
       group.add(chunk);
     }
 
-    list.push({ pos, radius, inside: false });
+    list.push({ pos, radius, height, squash, tilt, inside: false });
   }
 
   return list;
+}
+
+/**
+ * Altura del terreno en un punto (0 = asfalto liso). Los resaltes son la única
+ * elevación de la pista: la chapa sube por ellos como por un badén. Usa el
+ * mismo perfil que la malla (`height * (1 + cos(π·t)) / 2`, con t la distancia
+ * normalizada dentro de la elipse girada) para que la chapa no flote ni se hunda.
+ */
+function terrainLiftAt(x, z) {
+  const list = TRACK && TRACK.potholes;
+  if (!list || !list.length) return 0;
+
+  let lift = 0;
+  for (let k = 0; k < list.length; k++) {
+    const m = list[k];
+    const dx = x - m.pos.x;
+    const dz = z - m.pos.z;
+    const reach = m.radius * Math.max(1, m.squash);
+    if (dx * dx + dz * dz > reach * reach) continue; // no llega al resalte
+
+    // al espacio del montículo (girado por tilt y aplastado por squash)
+    const cs = Math.cos(m.tilt);
+    const sn = Math.sin(m.tilt);
+    const ex = dx * cs + dz * sn;
+    const ez = (-dx * sn + dz * cs) / m.squash;
+    const q = (ex * ex + ez * ez) / (m.radius * m.radius);
+    if (q >= 1) continue;
+
+    const t = Math.sqrt(q);
+    lift = Math.max(lift, m.height * 0.5 * (1 + Math.cos(Math.PI * t)));
+  }
+  return lift;
 }
 
 /** Libera la geometría de la pista anterior (los materiales se reutilizan). */
@@ -1118,7 +1334,7 @@ const state = {
   phase: 'aim', // 'aim' | 'moving' | 'sinking' | 'won'
   sinkT: 0,
   best: 0,
-  bump: 0, // 1 al pisar un bache, baja sola (tumbo de la chapa)
+  bump: 0, // 1 al subir un resalte, baja sola (tumbo de la chapa)
   bumpTilt: new THREE.Vector2(),
   hop: 0, // altura del salto sobre el asfalto (unidades)
   hopVel: 0, // velocidad vertical del salto (u/s)
@@ -1295,8 +1511,10 @@ function syncChapaMesh() {
   chapa.position.x = state.pos.x;
   chapa.position.z = state.pos.z;
   if (state.phase !== 'sinking' && state.phase !== 'won') {
-    // el bache lanza la chapa por el aire: sube, se inclina y vuelve al asfalto
-    chapa.position.y = CFG.chapaHeight / 2 + state.hop;
+    // sube por el resalte del terreno y, si el salto la lanza, sigue volando:
+    // manda la altura mayor de las dos (nunca se hunde en el montículo)
+    const ground = terrainLiftAt(state.pos.x, state.pos.z);
+    chapa.position.y = CFG.chapaHeight / 2 + Math.max(ground, state.hop);
   }
   chapa.rotation.x = state.bumpTilt.x * state.bump + state.hopVel * 0.055;
   chapa.rotation.z = state.bumpTilt.y * state.bump;
@@ -1386,12 +1604,12 @@ function tick() {
   if (state.phase === 'sinking') {
     updateSink(dt);
   }
-  // el tumbo del bache se recupera solo
+  // el tumbo del resalte se recupera solo
   if (state.bump > 0) {
     state.bump = Math.max(0, state.bump - dt * CFG.bumpRecovery);
   }
 
-  // salto del bache: sube con el impulso, la gravedad lo devuelve al asfalto
+  // salto del resalte: sube con el impulso, la gravedad lo devuelve al asfalto
   if (state.hop > 0 || state.hopVel > 0) {
     state.hopVel -= CFG.hopGravity * dt;
     state.hop += state.hopVel * dt;
@@ -1607,15 +1825,16 @@ function checkHole() {
 }
 
 /**
- * Baches: el asfalto roto hace saltar la chapa por el aire y le da un pequeño
- * acelerón (con bandazo y golpe seco). No frenan. Mientras vuela pasa por
- * encima de los demás baches, y nunca sale de la pista: las paredes mandan.
+ * Resaltes: la elevación del terreno hace subir la chapa y, al coronarla, la
+ * lanza por el aire con un pequeño acelerón (más bandazo, tumbo y el grito de
+ * "¡iuhuuu!"). Mientras vuela pasa por encima de los demás resaltes, y nunca
+ * sale de la pista: las paredes mandan.
  */
 function resolvePotholes() {
   const list = TRACK.potholes;
   if (!list || !list.length) return;
 
-  // en el aire la chapa pasa por encima de los baches
+  // en el aire la chapa pasa por encima de los resaltes
   if (state.hop > 0.04) return;
 
   const p = state.pos;
@@ -1634,7 +1853,7 @@ function resolvePotholes() {
     }
     if (hole.inside) continue; // ya venía de dentro: no repite el salto
 
-    // primer contacto: salto, acelerón, bandazo y golpe seco
+    // primer contacto: la elevación lanza la chapa (salto, acelerón y bandazo)
     hole.inside = true;
     state.potholeHits += 1;
     elPotholes.textContent = String(state.potholeHits);
@@ -1648,7 +1867,7 @@ function resolvePotholes() {
       state.vel.z *= kb;
     }
 
-    // bandazo hacia fuera (hacia donde pilla el borde del bache)
+    // bandazo hacia fuera (hacia donde pilla la ladera del resalte)
     const d = Math.sqrt(d2) || 1e-6;
     const kick = CFG.potholeKick * (0.55 + Math.random() * 0.75);
     state.vel.x += (dx / d) * kick;
@@ -1660,11 +1879,12 @@ function resolvePotholes() {
     state.bumpTilt.set((Math.random() * 2 - 1) * 0.5, (Math.random() * 2 - 1) * 0.5);
 
     AudioKit.blip({ freq: 210, freq2: 560, dur: 0.16, gain: 0.15, type: 'triangle' });
+    cheerShout(); // ¡iuhuuu!
   }
 }
 
 /**
- * Red de seguridad: pase lo que pase (rebotes, bandazos de los baches) la chapa
+ * Red de seguridad: pase lo que pase (rebotes, bandazos de los resaltes) la chapa
  * se queda siempre dentro del recorrido. Busca la muestra más cercana de toda
  * la pista —la separación mínima entre tramos lo permite— y recorta la
  * desviación lateral y los dos extremos.
@@ -1722,27 +1942,6 @@ function containChapa() {
   }
 }
 
-/** Si la chapa se para justo dentro de un bache, el borde la escupe fuera. */
-function pushOutOfPotholes() {
-  const list = TRACK.potholes;
-  if (!list || !list.length) return;
-
-  for (let k = 0; k < list.length; k++) {
-    const hole = list[k];
-    const dx = state.pos.x - hole.pos.x;
-    const dz = state.pos.z - hole.pos.z;
-    const d = Math.hypot(dx, dz);
-    if (d >= hole.radius) continue;
-
-    const out = hole.radius + CFG.chapaRadius * 0.5;
-    const ux = d > 1e-4 ? dx / d : 1;
-    const uz = d > 1e-4 ? dz / d : 0;
-    state.pos.x = hole.pos.x + ux * out;
-    state.pos.z = hole.pos.z + uz * out;
-    hole.inside = false;
-  }
-}
-
 /** Un paso de simulación con subpasos fijos para no atravesar paredes. */
 function stepPhysics(dt) {
   const h = 1 / 240;
@@ -1776,7 +1975,6 @@ function stepPhysics(dt) {
 
   if (Math.hypot(state.vel.x, state.vel.z) < 0.06) {
     state.vel.set(0, 0, 0);
-    pushOutOfPotholes();
     containChapa();
     state.phase = 'aim';
   }

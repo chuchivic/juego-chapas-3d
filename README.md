@@ -21,10 +21,11 @@ nueva en cada partida**, mientras suena una **música ambiental relajante** de f
 * La pista es **el doble de ancha** (6,4 unidades) y va **cerrada por muros y tapas**: la chapa
   no se puede salir del recorrido ni con rebotes ni con bandazos. Además hay una red de
   seguridad que la recoloca dentro si la física se pasa de frenada.
-* Repartidos por el recorrido hay **baches**: al pisarlos la chapa **pega un salto** por el aire,
-  se lleva un **pequeño acelerón** en la dirección en la que iba y un bandazo hacia un lado (con
-  golpe seco). Mientras vuela pasa por encima de los demás baches. El HUD lleva la cuenta
-  (**Baches**) y sale en la tarjeta de victoria.
+* Repartidos por el recorrido hay **resaltes** (montículos de asfalto elevado): la chapa **sube
+  por la elevación**, pega un **salto** al coronarla, se lleva un **pequeño acelerón** en la
+  dirección en la que iba y un bandazo hacia un lado, y se oye un grito de alegría **"¡iuhuuu!"**
+  (voz del sistema o sintetizada, ver abajo). Mientras vuela pasa por encima de los demás
+  resaltes. El HUD lleva la cuenta (**Resaltes**) y sale en la tarjeta de victoria.
 * La cámara sigue a la chapa y se orienta con la pista, así que **arrastrar hacia arriba
   en pantalla siempre es "hacia delante"** por la pista.
 * Los rebotes en las paredes frenan la chapa (restitución 0,55) y la pista tiene rozamiento:
@@ -82,11 +83,12 @@ Dentro del `<script>` de `index.html`:
 | `createChapa()` / `createArrow()` | Modelos 3D de la chapa y de la flecha de apuntado |
 | `pointerToWorld()` | Convierte el ratón a coordenadas del plano de juego |
 | `resolveWalls()` | Colisiones con paredes laterales y tapas de los extremos |
-| `buildPotholes()` / `resolvePotholes()` | Baches: cráteres repartidos por el recorrido y el salto que dan al pisarlos |
+| `buildPotholes()` / `resolvePotholes()` | Resaltes: montículos repartidos por el recorrido y el salto que dan a la chapa |
+| `terrainLiftAt()` | Altura del terreno (resaltes) en un punto: la chapa sube por encima de ellos |
+| `AudioKit` / `Voice` | Efectos del tiro, música y el grito "¡iuhuuu!" (voz del sistema o sintetizada) |
 | `containChapa()` | Red de seguridad: devuelve la chapa al recorrido en cada frame |
 | `stepPhysics()` | Rozamiento + integración con subpasos de 1/240 s |
 | `checkHole()` / `updateSink()` | Detección de la meta y animación de caída |
-| `AudioKit` | Efectos de sonido del tiro y del acierto |
 | `Music` | Música ambiental: `CHORDS`, `BASSES` y `MELODY` con un planificador por delante |
 
 ## Trucos de ajuste
@@ -105,12 +107,28 @@ Para la pista, en `randomControlPoints()` y en `RULES` (dentro de `buildTrack()`
 * `pick(20, 44)` → ángulo de las curvas en grados.
 * `RULES.minGap` → separación mínima entre tramos (subirlo si quieres pistas más abiertas).
 
-Y para los baches, también en `CFG`:
+Y para los resaltes, también en `CFG`:
 
 * `potholeSpacing` / `potholeCap` → cada cuánto aparece uno y cuántos como máximo.
+* `potholeHeight` → altura de los montículos (más alto = se nota más la elevación).
 * `hopSpeed` / `hopGravity` → altura y duración del salto (más `hopSpeed` = salto más alto).
-* `potholeBoost` / `potholeBoostCap` → cuánto acelera el bache y hasta qué velocidad tope.
+* `potholeBoost` / `potholeBoostCap` → cuánto acelera el resalte y hasta qué velocidad tope.
 * `potholeKick` → fuerza del bandazo lateral que la desvía.
+* `cheerGain` → volumen del grito sintetizado (0 = mudo).
+
+### El grito "¡iuhuuu!"
+
+Al coronar un resalte salta una voz de alegría. Hay dos maneras de que suene:
+
+1. **Voz del sistema** (`speechSynthesis`, la del navegador): dice literalmente "¡Iuhuuu!" con
+   `pitch` 1.9 (agudo, gritando). Se usa si hay alguna voz en castellano instalada; si no hay
+   ninguna, se ignora.
+2. **Voz sintetizada** (`AudioKit.cheer()`): un "¡iuhuuu!" de dibujos animados generado con
+   WebAudio — dos dientes de sierra con vibrato que pasan por tres filtros de formantes (la boca
+   va de /i/ a /u/). No necesita ningún fichero de audio y suena siempre.
+
+Si quieres silenciar la voz del sistema y quedarte solo con la sintetizada, pon `Voice.enabled =
+false` justo después de su definición (o `cheerGain: 0` para quitar las dos).
 
 Para la música, en `Music`:
 
