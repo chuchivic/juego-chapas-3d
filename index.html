@@ -91,6 +91,9 @@ const CFG = {
   holeRadius: 0.84,        // radio del agujero / meta
   startIndex: 10,          // muestra donde arranca la chapa
   holeOffset: 30,          // muestras desde el final hasta el centro del agujero
+  baseTrackLength: 46,     // longitud de referencia del trazado (unidades)
+  trackLengthFactorMin: 3, // cada pista se alarga entre 3× y 12× al azar
+  trackLengthFactorMax: 12,
   potholeBoost: 1.18,      // acelerón al pisar un bache (multiplica la velocidad)
   potholeBoostCap: 17.5,   // tope de velocidad después del acelerón (u/s)
   potholeKick: 1.2,        // bandazo lateral del salto (u/s)
@@ -1255,7 +1258,7 @@ function applyElevation(points) {
  * Trazado aleatorio: rectas, curvas suaves, rampas de salto y túneles
  * encadenados, sin girar más de 62° respecto a la salida.
  */
-function randomSegments(rand, target = 46) {
+function randomSegments(rand, target = 46, scale = 1) {
   const pick = (a, b) => a + rand() * (b - a);
   const limit = THREE.MathUtils.degToRad(62);
   const segs = [];
@@ -1263,7 +1266,9 @@ function randomSegments(rand, target = 46) {
   let length = 0;
   let curves = 0;
 
-  const lead = pick(6.5, 8);
+  // Las longitudes y radios se escalan con `scale` (factor de longitud de la
+  // pista); los ángulos NO, para respetar el límite de giro de 62°.
+  const lead = pick(6.5, 8) * scale;
   segs.push(['line', lead]);
   length += lead;
 
@@ -1271,7 +1276,7 @@ function randomSegments(rand, target = 46) {
     const wantsCurve = curves < 2 || rand() < (length < target ? 0.58 : 0.2);
 
     if (wantsCurve) {
-      const R = pick(9, 15);
+      const R = pick(9, 15) * scale;
       const half = THREE.MathUtils.degToRad(pick(20, 44));
 
       const canLeft = Math.abs(th + half) <= limit;
@@ -1289,22 +1294,22 @@ function randomSegments(rand, target = 46) {
     } else {
       const r = rand();
       if (r < 0.16) {
-        const len = pick(6, 8);
+        const len = pick(6, 8) * scale;
         segs.push(['tunnel', len]);
         length += len;
       } else if (r < 0.34) {
-        const len = pick(5, 7);
+        const len = pick(5, 7) * scale;
         segs.push(['ramp', len]);
         length += len;
       } else {
-        const len = pick(4, 7);
+        const len = pick(4, 7) * scale;
         segs.push(['line', len]);
         length += len;
       }
     }
   }
 
-  segs.push(['line', pick(7, 9)]);
+  segs.push(['line', pick(7, 9) * scale]);
   return segs;
 }
 
@@ -1333,9 +1338,13 @@ function analyzePath(pts, needGap = 4.8) {
   }
 
   const skip = Math.max(8, Math.ceil((needGap * 1.6) / Math.max(1e-6, ds)));
+  // Stride de muestreo proporcional a N: con pistas hasta 12× más largas el
+  // número de muestras crece, pero el coste de la comprobación de huecos se
+  // mantiene acotado en vez de dispararse de forma cuadrática.
+  const stride = Math.max(4, Math.round(N / 800));
   let minGap = Infinity;
-  for (let i = 0; i <= N; i += 4) {
-    for (let j = i + skip; j <= N; j += 4) {
+  for (let i = 0; i <= N; i += stride) {
+    for (let j = i + skip; j <= N; j += stride) {
       const d = Math.hypot(pts[i].x - pts[j].x, pts[i].z - pts[j].z);
       if (d < minGap) minGap = d;
     }
@@ -1368,16 +1377,31 @@ function sampleTypes(pts, segInfo, N) {
 
 /* ============================================================== LA PISTA */
 function buildTrack() {
-  const RULES = { minRadius: 8.2, minGap: 9.6, minLength: 44, maxLength: 62 };
+  /* Cada pista elige un alargamiento aleatorio entre 3× y 12× sobre la base. */
+  const lengthFactor =
+    CFG.trackLengthFactorMin +
+    Math.random() * (CFG.trackLengthFactorMax - CFG.trackLengthFactorMin);
+  const targetLength = CFG.baseTrackLength * lengthFactor;
+  // Las muestras se escalan con el factor para mantener la resolución de la
+  // spline (geometría + colisiones) y que startIndex/holeOffset sigan siendo
+  // las mismas distancias reales desde los extremos.
+  const samples = Math.max(CFG.samples, Math.round(CFG.samples * lengthFactor));
+
+  const RULES = {
+    minRadius: 8.2,
+    minGap: 9.6,
+    minLength: 44 * lengthFactor,
+    maxLength: 62 * lengthFactor,
+  };
   let chosen = null;
 
   // Prueba trazados aleatorios hasta que uno cumpla las reglas.
   for (let attempt = 0; attempt < 60 && !chosen; attempt++) {
-    const segs = randomSegments(Math.random, 46);
+    const segs = randomSegments(Math.random, targetLength, lengthFactor);
     const { points, segInfo } = pathPointsAndSegs(segs, 2.2);
     applyElevation(points);
     const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.5);
-    const pts = curve.getSpacedPoints(CFG.samples);
+    const pts = curve.getSpacedPoints(samples);
     const info = analyzePath(pts, RULES.minGap);
     if (
       info.minR >= RULES.minRadius &&
@@ -1389,27 +1413,28 @@ function buildTrack() {
     }
   }
 
-  // Reserva: trazado fijo suave, siempre válido.
+  // Reserva: trazado fijo suave, siempre válido, escalado por el factor.
   if (!chosen) {
+    const f = lengthFactor;
     const segs = [
-      ['line', 8],
-      ['arc', 11, 0.5],
-      ['line', 9],
-      ['arc', 11, -1],
-      ['line', 9],
-      ['arc', 11, 0.5],
-      ['line', 9],
-      ['line', 7],
+      ['line', 8 * f],
+      ['arc', 11 * f, 0.5],
+      ['line', 9 * f],
+      ['arc', 11 * f, -1],
+      ['line', 9 * f],
+      ['arc', 11 * f, 0.5],
+      ['line', 9 * f],
+      ['line', 7 * f],
     ];
     const { points, segInfo } = pathPointsAndSegs(segs, 2.2);
     applyElevation(points);
     const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.5);
-    const pts = curve.getSpacedPoints(CFG.samples);
+    const pts = curve.getSpacedPoints(samples);
     chosen = { pts, curve, segInfo };
   }
 
   const { pts, curve, segInfo } = chosen;
-  const N = CFG.samples;
+  const N = samples;
 
   // Tangentes horizontales, normales laterales y peralte por muestra.
   const tan = [];
@@ -1447,6 +1472,13 @@ function buildTrack() {
   scene.add(group);
 
   const M = getTrackMaterials();
+
+  // La textura del asfalto se estira con la longitud del recorrido: repetimos
+  // el mosaico proporcionalmente al factor para que las marcas no se deformen.
+  if (M.road.map) {
+    M.road.map.repeat.set(1, Math.round(26 * lengthFactor));
+    M.road.map.needsUpdate = true;
+  }
 
   // Plataforma bajo la pista
   const base = new THREE.Mesh(
@@ -1522,7 +1554,10 @@ function buildTrack() {
   let pathLen = 0;
   for (let i = 1; i <= N; i++) pathLen += pts[i].distanceTo(pts[i - 1]);
   const ds = pathLen / Math.max(1, N);
-  const potholes = buildPotholes(group, pts, nrm, N, ds, M, bank);
+  // La densidad de resaltes debe mantenerse: escalamos el tope con el factor
+  // (el espaciado ya es por unidad de mundo y se conserva solo).
+  const potholeCap = Math.max(CFG.potholeCap, Math.round(CFG.potholeCap * lengthFactor));
+  const potholes = buildPotholes(group, pts, nrm, N, ds, M, bank, potholeCap);
 
   /* ------------------------------------------ TÚNELES, RAMPAS, DECORACIÓN */
   buildTunnels(group, pts, nrm, bank, N, types, M);
@@ -1599,7 +1634,7 @@ function moundGeometry(radius, height, squash) {
  * Reparte resaltes por el recorrido en la superficie real de la pista (con su
  * elevación) y devuelve lo que usan la física y la altura del terreno.
  */
-function buildPotholes(group, pts, nrm, N, ds, M, bank) {
+function buildPotholes(group, pts, nrm, N, ds, M, bank, cap = CFG.potholeCap) {
   const list = [];
   const step = Math.max(2, Math.round(CFG.potholeSpacing / Math.max(1e-6, ds)));
   const clearance = Math.ceil(3.4 / Math.max(1e-6, ds));
@@ -1607,7 +1642,7 @@ function buildPotholes(group, pts, nrm, N, ds, M, bank) {
   const to = N - CFG.holeOffset - clearance;
   if (to - from < step) return list;
 
-  for (let i = from; i <= to && list.length < CFG.potholeCap; i += step) {
+  for (let i = from; i <= to && list.length < cap; i += step) {
     const idx = clamp(Math.round(i + (Math.random() - 0.5) * step * 0.6), from, to);
     const radius = 0.75 + Math.random() * 0.7;
     const height = CFG.potholeHeight * (0.85 + radius * 0.25);
@@ -2122,8 +2157,10 @@ function newTrack() {
 let TRACK = null;
 
 /* --------------------------------------------------------- SUELO LEJANO */
+// El suelo y la rejilla cubren el recorrido máximo (~46 × 12 = 552 unidades más
+// el margen de deriva lateral) para que la pista nunca flote sobre la nada.
 const ground = new THREE.Mesh(
-  new THREE.PlaneGeometry(220, 220),
+  new THREE.PlaneGeometry(1300, 1300),
   new THREE.MeshStandardMaterial({ color: 0x0a0e16, roughness: 1, metalness: 0 })
 );
 ground.rotation.x = -Math.PI / 2;
@@ -2131,7 +2168,7 @@ ground.position.y = -3.2;
 ground.receiveShadow = true;
 scene.add(ground);
 
-const grid = new THREE.GridHelper(140, 70, 0x17253b, 0x111c2c);
+const grid = new THREE.GridHelper(1300, 650, 0x17253b, 0x111c2c);
 grid.position.y = -3.1;
 scene.add(grid);
 
