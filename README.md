@@ -36,9 +36,17 @@ nueva en cada partida**, mientras suena una **música ambiental relajante** de f
   en pantalla siempre es "hacia delante"** por la pista.
 * Los rebotes en las paredes frenan la chapa (restitución 0,55) y la pista tiene rozamiento:
   no se llega a la meta en un solo tiro.
-* La música es **generada en el navegador con WebAudio** (no hay mp3): pads cálidos, bajo y
-  notas de kalimba con reverb, a 64 BPM. Arranca con el primer clic o arrastre, porque los
-  navegadores no dejan sonar audio sin un gesto del usuario.
+* El juego tiene **"jugo"** para que todo se sienta vivo: **chispas** al rebotar contra los muros,
+  **polvo** y un **anillo** al aterrizar, **destellos dorados** al coronar un resalte, **estela de
+  velocidad** y la chapa se **aplasta y estira** (squash & stretch) en impactos y aterrizajes.
+* La **cámara es dinámica**: el campo de visión se abre con la velocidad y durante los saltos,
+  tiembla en los golpes fuertes y hace **cámara lenta** al hundirse en el agujero y en la victoria.
+* Al ganar cae **confetti** y suena una **fanfarria**; además hay sonido de **rodadura** que sube con
+  la velocidad, **whoosh** de lanzamiento y **golpes** al aterrizar o rebotar.
+* La música es **generada en el navegador con WebAudio** (no hay mp3): **tres temas** con el
+  mismo aire (pads cálidos, bajo y notas de kalimba con reverb) que se suceden **al azar cada
+  4 minutos como mínimo**, con un **fundido cruzado de 8 s** entre uno y otro. Arranca con el
+  primer clic o arrastre, porque los navegadores no dejan sonar audio sin un gesto del usuario.
 * El récord de tiros y el estado de la música se guardan en `localStorage`.
 
 ## Demo online
@@ -95,10 +103,12 @@ Dentro del `<script>` de `index.html`:
 | `resolveRamps()` | Rampas de salto: lanzan la chapa muy alto al entrar con velocidad |
 | `terrainLiftAt()` / `surfaceHeightAt()` | Altura del terreno y de la superficie (elevación + peralte + resaltes) |
 | `AudioKit` / `Voice` | Efectos del tiro, música y el grito "¡iuhuuu!" (voz del sistema o sintetizada) |
+| `FX` | Partículas por puntos (chispas, polvo, dorado, estela) y anillos de onda expansiva |
+| `Confetti` | Confetti 2D del canvas de victoria |
 | `containChapa()` | Red de seguridad: devuelve la chapa al recorrido en cada frame |
 | `stepPhysics()` | Rozamiento + integración con subpasos de 1/240 s |
 | `checkHole()` / `updateSink()` | Detección de la meta y animación de caída |
-| `Music` | Música ambiental: `CHORDS`, `BASSES` y `MELODY` con un planificador por delante |
+| `Music` / `TRACKS` | Música ambiental: 3 temas (`chords`, `basses`, `melody`) que se alternan al azar cada 4 min con fundido cruzado |
 
 ## Trucos de ajuste
 
@@ -153,3 +163,12 @@ Para la música, en `Music`:
 * `level` → volumen de la música (0-1).
 * `CHORDS`, `BASSES`, `MELODY` → armonía y melodía; `MELODY[i] = [[tiempo_en_pulsos, nota], …]`
   con notas MIDI (60 = Do central).
+
+Para el jugo y la sensación (también en `CFG`):
+
+* `fxPool` / `fxSparks` / `fxDust` / `fxGold` → partículas simultáneas máximas y cantidad por efecto.
+* `trailSpeed` / `trailPerSec` → a partir de qué velocidad sale estela y cuántas partículas/s.
+* `camFovBase` / `camFovSpeed` / `camFovHop` → FOV en reposo, con la velocidad y durante un salto.
+* `shakeWall` / `shakeLand` → intensidad del temblor de cámara en golpes de muro y aterrizajes.
+* `slowSink` / `slowWin` → escala de tiempo (cámara lenta) al hundirse y en la victoria.
+* `rollVolume` → volumen del sonido de rodadura al máximo (0 = sin rodadura).

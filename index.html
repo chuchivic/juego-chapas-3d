@@ -44,6 +44,8 @@
         <button id="again" class="btn" type="button">Jugar otra vez</button>
       </div>
     </div>
+
+    <canvas id="confetti"></canvas>
   </div>
 
   <script type="importmap">
@@ -65,7 +67,8 @@
    · Resaltes y rampas lanzan la chapa por el aire con un "¡llujuuuuu!".
    · Decoración procedural por tramos: árboles, rocas, postes y vallas.
    · Física propia: rozamiento, pendientes, rebotes, saltos y caída al agujero.
-   · Música ambiental generada con WebAudio (pads, bajo y kalimba).
+   · Música ambiental en WebAudio: 3 temas (pads, bajo y kalimba) que suenan al
+     azar, cada uno 4 minutos como mínimo y con fundido cruzado entre ellos.
    · three.js se carga desde CDN mediante el importmap de index.html.
    ========================================================================== */
 
@@ -98,6 +101,22 @@ const CFG = {
   potholeSpacing: 6,       // separación mínima entre baches (unidades)
   potholeCap: 9,           // baches como máximo por pista
   bumpRecovery: 3.4,       // velocidad con la que se recupera del tumbo (1/s)
+
+  /* --- Jugo y sensación (FX) --- */
+  fxPool: 320,             // partículas simultáneas como máximo
+  fxSparks: 10,            // chispas al rebotar contra un muro
+  fxDust: 14,              // polvo al aterrizar
+  fxGold: 16,              // destello dorado al coronar un resalte
+  trailSpeed: 7.5,         // velocidad mínima para dejar estela (u/s)
+  trailPerSec: 24,         // partículas de estela por segundo a máxima velocidad
+  camFovBase: 55,          // FOV de la cámara en reposo
+  camFovSpeed: 7.5,        // FOV extra con la velocidad al máximo
+  camFovHop: 9,            // FOV extra durante un salto
+  shakeWall: 0.5,          // intensidad del temblor al chocar con un muro
+  shakeLand: 0.22,         // intensidad del temblor al aterrizar
+  slowSink: 0.32,          // escala de tiempo al hundirse en el agujero
+  slowWin: 0.28,           // escala de tiempo en la victoria
+  rollVolume: 0.14,        // volumen de la rodadura al máximo (0-1)
 
   /* --- Variedad procedural 3D --- */
   elevAmp: 1.5,            // amplitud de las colinas suaves (unidades)
@@ -273,6 +292,86 @@ const AudioKit = {
       osc.stop(t0 + dur + 0.05);
     });
   },
+
+  /** Barrido tipo "whoosh" al lanzar la chapa. */
+  whoosh({ from = 900, to = 160, dur = 0.22, gain = 0.12 } = {}) {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const t0 = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(from, t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, to), t0 + dur);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(from * 2.4, t0);
+    lp.frequency.exponentialRampToValueAtTime(to * 2.2, t0 + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(gain, t0 + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(lp).connect(g).connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.03);
+  },
+
+  /** Golpe seco y breve (impacto de muro o aterrizaje). */
+  thud({ freq = 90, dur = 0.09, gain = 0.1 } = {}) {
+    const ctx = this.ensure();
+    if (!ctx) return;
+    const t0 = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, freq * 0.4), t0 + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(gain, t0 + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g).connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.03);
+  },
+
+  /** Ruido de rodadura en bucle; la ganancia se modula con la velocidad. */
+  rollStart() {
+    const ctx = this.ensure();
+    if (!ctx || this.rollSrc) return;
+    const len = Math.floor(ctx.sampleRate * 1.2);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    this.rollSrc = ctx.createBufferSource();
+    this.rollSrc.buffer = buf;
+    this.rollSrc.loop = true;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 520;
+    this.rollGain = ctx.createGain();
+    this.rollGain.gain.value = 0.0001;
+    this.rollSrc.connect(lp).connect(this.rollGain).connect(ctx.destination);
+    this.rollSrc.start();
+  },
+
+  rollSet(intensity) {
+    if (!this.rollGain || !this.ctx) return;
+    const target = Math.min(1, intensity) * CFG.rollVolume;
+    this.rollGain.gain.setTargetAtTime(Math.max(0.0001, target), this.ctx.currentTime, 0.1);
+  },
+
+  rollStop() {
+    if (!this.rollGain || !this.ctx) return;
+    this.rollGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.1);
+  },
+
+  /** Fanfarria de victoria: notas ascendentes. */
+  fanfare() {
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, k) => {
+      window.setTimeout(() => {
+        AudioKit.blip({ freq: f, freq2: f * 1.5, dur: 0.3, gain: 0.13, type: 'triangle' });
+      }, k * 130);
+    });
+  },
 };
 
 /* ------------------------------------------------------ LA VOZ (grito TTS) */
@@ -325,25 +424,82 @@ if (typeof window !== 'undefined' && window.speechSynthesis) {
 
 /* El grito "¡yuhuuu!" está desactivado a petición; el resto de sonidos se mantiene. */
 
-/* ================================================ MÚSICA (viaje tranquilo) */
+/* ============================================ MÚSICA (temas aleatorios) */
 const midiHz = (m) => 440 * Math.pow(2, (m - 69) / 12);
 
-const CHORDS = [
-  [60, 64, 67, 74], // C add9
-  [55, 59, 62, 69], // G
-  [57, 60, 64, 67], // Am7
-  [53, 57, 60, 64], // Fmaj7
-];
-const BASSES = [36, 43, 45, 41];
-const MELODY = [
-  [[1.5, 76], [2.4, 79]],
-  [[0.5, 72], [3.0, 79]],
-  [[1.0, 74], [2.2, 71]],
-  [[2.5, 79]],
-  [[0.0, 76], [2.0, 72]],
-  [[1.5, 69], [3.4, 76]],
-  [[0.5, 77], [2.5, 72]],
-  [[1.0, 76], [2.0, 74], [3.4, 72]],
+/**
+ * Colección de temas ambientales del mismo aire (pads cálidos, bajo suave y
+ * kalimba). Cada uno son ~30 s de música que se repite en bucle; el motor
+ * cambia de tema al azar cada 4 minutos como mínimo, con un fundido cruzado
+ * largo para que la transición pase desapercibida.
+ */
+const TRACKS = [
+  {
+    id: 'viaje',
+    name: 'Viaje tranquilo',
+    bpm: 64,
+    chords: [
+      [60, 64, 67, 74], // C add9
+      [55, 59, 62, 69], // G
+      [57, 60, 64, 67], // Am7
+      [53, 57, 60, 64], // Fmaj7
+    ],
+    basses: [36, 43, 45, 41],
+    melody: [
+      [[1.5, 76], [2.4, 79]],
+      [[0.5, 72], [3.0, 79]],
+      [[1.0, 74], [2.2, 71]],
+      [[2.5, 79]],
+      [[0.0, 76], [2.0, 72]],
+      [[1.5, 69], [3.4, 76]],
+      [[0.5, 77], [2.5, 72]],
+      [[1.0, 76], [2.0, 74], [3.4, 72]],
+    ],
+  },
+  {
+    id: 'brisa',
+    name: 'Brisa de otoño',
+    bpm: 58,
+    chords: [
+      [57, 60, 64, 71], // Am9
+      [53, 57, 60, 64], // Fmaj7
+      [48, 55, 59, 64], // Cmaj7
+      [55, 59, 62, 64], // G6
+    ],
+    basses: [45, 41, 36, 43],
+    melody: [
+      [[0.8, 72], [2.6, 76]],
+      [[1.6, 69]],
+      [[0.4, 71], [2.4, 74]],
+      [[1.2, 76], [3.0, 72]],
+      [[0.6, 69], [2.2, 67]],
+      [[1.4, 72], [3.2, 76]],
+      [[0.0, 74], [2.0, 71]],
+      [[1.0, 69], [2.8, 72]],
+    ],
+  },
+  {
+    id: 'luces',
+    name: 'Luces de verano',
+    bpm: 70,
+    chords: [
+      [50, 54, 57, 64], // D add9
+      [47, 54, 57, 62], // Bm7
+      [43, 50, 54, 59], // Gmaj7
+      [45, 52, 57, 62], // Asus4
+    ],
+    basses: [38, 35, 43, 45],
+    melody: [
+      [[0.5, 74], [2.0, 81]],
+      [[1.0, 78], [2.8, 74]],
+      [[0.2, 76], [2.2, 81]],
+      [[1.4, 78]],
+      [[0.8, 74], [2.6, 71]],
+      [[0.4, 76], [2.0, 74]],
+      [[1.2, 81], [3.0, 78]],
+      [[0.6, 74], [2.4, 76]],
+    ],
+  },
 ];
 
 const Music = {
@@ -351,15 +507,69 @@ const Music = {
   out: null,
   wet: null,
   timer: null,
-  nextTime: 0,
+
+  // estado de reproducción
+  track: null,        // definición del tema que suena
+  trackIndex: -1,
+  chan: null,         // bus del tema actual (seco + envío a reverb)
   bar: 0,
+  nextTime: 0,
+  trackStart: 0,
+
   enabled: true,
-  bpm: 64,
   built: false,
   level: 0.26,
+  sendLevel: 1,
+  fadeTime: 8,        // segundos de fundido cruzado entre temas
+  minDuration: 240,   // cada tema suena 4 minutos como mínimo
 
-  get barDuration() {
-    return (60 / this.bpm) * 4;
+  trackBarDuration(track) {
+    return (60 / track.bpm) * 4;
+  },
+
+  createChan() {
+    const ctx = this.ctx;
+    const bus = ctx.createGain();
+    bus.gain.value = 0.0001;
+    bus.connect(this.out);
+
+    const send = ctx.createGain();
+    send.gain.value = 0.0001;
+    send.connect(this.wet);
+
+    return { bus, send };
+  },
+
+  fadeInChan(chan, at, time = this.fadeTime) {
+    const t = Math.max(this.ctx.currentTime, at);
+    const targets = [
+      [chan.bus.gain, 1],
+      [chan.send.gain, this.sendLevel],
+    ];
+    for (const [param, target] of targets) {
+      param.cancelScheduledValues(t);
+      param.setValueAtTime(Math.max(0.0001, param.value), t);
+      param.linearRampToValueAtTime(target, t + time);
+    }
+  },
+
+  fadeOutChan(chan, at) {
+    const ctx = this.ctx;
+    const t = Math.max(ctx.currentTime, at);
+    for (const param of [chan.bus.gain, chan.send.gain]) {
+      param.cancelScheduledValues(t);
+      param.setValueAtTime(Math.max(0.0001, param.value), t);
+      param.linearRampToValueAtTime(0.0001, t + this.fadeTime);
+    }
+    const delay = (t - ctx.currentTime + this.fadeTime + 6) * 1000;
+    window.setTimeout(() => {
+      try {
+        chan.bus.disconnect();
+        chan.send.disconnect();
+      } catch (err) {
+        void err;
+      }
+    }, delay);
   },
 
   build(ctx) {
@@ -395,7 +605,7 @@ const Music = {
     this.built = true;
   },
 
-  pad(midi, at, dur, pan) {
+  pad(midi, at, dur, pan, chan) {
     const ctx = this.ctx;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0.0001, at);
@@ -411,8 +621,9 @@ const Music = {
     const p = ctx.createStereoPanner();
     p.pan.value = pan;
 
-    g.connect(lp).connect(p).connect(this.out);
-    p.connect(this.wet);
+    g.connect(lp).connect(p);
+    p.connect(chan.bus);
+    p.connect(chan.send);
 
     for (const det of [-5, 5]) {
       const o = ctx.createOscillator();
@@ -425,7 +636,7 @@ const Music = {
     }
   },
 
-  bass(midi, at, dur) {
+  bass(midi, at, dur, chan) {
     const ctx = this.ctx;
     const o = ctx.createOscillator();
     o.type = 'sine';
@@ -440,12 +651,12 @@ const Music = {
     lp.type = 'lowpass';
     lp.frequency.value = 260;
 
-    o.connect(g).connect(lp).connect(this.out);
+    o.connect(g).connect(lp).connect(chan.bus);
     o.start(at);
     o.stop(at + dur + 0.1);
   },
 
-  pluck(midi, at, level = 0.12) {
+  pluck(midi, at, chan, level = 0.12) {
     const ctx = this.ctx;
     const f = midiHz(midi);
 
@@ -456,8 +667,9 @@ const Music = {
 
     const p = ctx.createStereoPanner();
     p.pan.value = (Math.random() * 2 - 1) * 0.45;
-    g.connect(p).connect(this.out);
-    p.connect(this.wet);
+    g.connect(p);
+    p.connect(chan.bus);
+    p.connect(chan.send);
 
     const o1 = ctx.createOscillator();
     o1.type = 'sine';
@@ -478,28 +690,62 @@ const Music = {
     }
   },
 
-  playBar(index, at) {
-    const beat = 60 / this.bpm;
-    const chord = Math.floor(index / 2) % CHORDS.length;
+  playBar(track, index, at, chan) {
+    const beat = 60 / track.bpm;
+    const barDur = this.trackBarDuration(track);
+    const chord = Math.floor(index / 2) % track.chords.length;
 
     if (index % 2 === 0) {
-      CHORDS[chord].forEach((m, k) => {
-        this.pad(m, at, this.barDuration * 2 - 0.8, k % 2 ? 0.4 : -0.4);
+      track.chords[chord].forEach((m, k) => {
+        this.pad(m, at, barDur * 2 - 0.8, k % 2 ? 0.4 : -0.4, chan);
       });
-      this.bass(BASSES[chord], at, this.barDuration * 1.7);
+      this.bass(track.basses[chord], at, barDur * 1.7, chan);
     }
 
-    for (const [b, m] of MELODY[index] || []) this.pluck(m, at + b * beat);
+    for (const [b, m] of track.melody[index] || []) {
+      this.pluck(m, at + b * beat, chan);
+    }
+  },
+
+  /** Elige al azar un tema distinto del que está sonando. */
+  pickNextTrackIndex() {
+    const n = TRACKS.length;
+    if (n <= 1) return 0;
+    let idx = Math.floor(Math.random() * (n - 1));
+    if (idx >= this.trackIndex) idx += 1;
+    return idx;
+  },
+
+  /** Cambia de tema con fundido cruzado; `at` es el instante de audio. */
+  switchTrack(at) {
+    const now = Math.max(this.ctx.currentTime, at);
+    if (this.chan) this.fadeOutChan(this.chan, now);
+
+    this.trackIndex = this.pickNextTrackIndex();
+    this.track = TRACKS[this.trackIndex];
+    this.bar = 0;
+    this.trackStart = now;
+    this.chan = this.createChan();
+    this.fadeInChan(this.chan, now);
+    syncMusicButton();
   },
 
   schedule() {
     const ctx = this.ctx;
-    if (!ctx) return;
+    if (!ctx || !this.track || !this.chan) return;
     const ahead = ctx.currentTime + 1.6;
-    while (this.nextTime < ahead) {
-      this.playBar(this.bar, this.nextTime);
-      this.bar = (this.bar + 1) % MELODY.length;
-      this.nextTime += this.barDuration;
+    let guard = 0;
+
+    while (this.nextTime < ahead && guard++ < 64) {
+      // Cambiamos de tema solo al empezar un bucle y tras 4 minutos.
+      if (this.bar === 0 && this.nextTime - this.trackStart >= this.minDuration) {
+        this.switchTrack(this.nextTime);
+        continue;
+      }
+
+      this.playBar(this.track, this.bar, this.nextTime, this.chan);
+      this.bar = (this.bar + 1) % this.track.melody.length;
+      this.nextTime += this.trackBarDuration(this.track);
     }
   },
 
@@ -512,9 +758,18 @@ const Music = {
     this.out.gain.cancelScheduledValues(ctx.currentTime);
     this.out.gain.setTargetAtTime(this.level, ctx.currentTime, 0.9);
 
-    if (!this.timer) {
+    // Primer arranque (o arranque tras un silencio): tema al azar.
+    if (!this.track || !this.chan) {
+      this.trackIndex = Math.floor(Math.random() * TRACKS.length);
+      this.track = TRACKS[this.trackIndex];
       this.bar = 0;
+      this.chan = this.createChan();
+    }
+    this.fadeInChan(this.chan, ctx.currentTime, 2.4);
+
+    if (!this.timer) {
       this.nextTime = ctx.currentTime + 0.12;
+      this.trackStart = this.nextTime;
       this.timer = window.setInterval(() => this.schedule(), 250);
       this.schedule();
     }
@@ -1683,6 +1938,256 @@ function createArrow() {
 
 const arrow = createArrow();
 
+/* =========================================================== FX (partículas) */
+/**
+ * Sistema de partículas por puntos (pool) + anillos de onda reutilizados.
+ * Un solo THREE.Points para todo: barato y fácil de controlar. Cada partícula
+ * guarda posición, velocidad, vida, color y gravedad.
+ */
+const FX = {
+  max: CFG.fxPool,
+  points: null,
+  geo: null,
+  pos: null,
+  col: null,
+  vel: [],
+  life: [],
+  grav: [],
+  baseCol: [],
+  rings: [],
+  ringCursor: 0,
+  skidAcc: 0,
+  trailAcc: 0,
+
+  init() {
+    // En pantallas táctiles se reduce el pool para mantener 60 fps.
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      this.max = 180;
+    }
+    this.geo = new THREE.BufferGeometry();
+    this.pos = new Float32Array(this.max * 3);
+    this.col = new Float32Array(this.max * 3);
+    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    this.geo.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
+    const mat = new THREE.PointsMaterial({
+      size: 0.16,
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      sizeAttenuation: true,
+    });
+    this.points = new THREE.Points(this.geo, mat);
+    this.points.frustumCulled = false;
+    this.points.renderOrder = 50;
+    scene.add(this.points);
+    for (let i = 0; i < this.max; i++) {
+      this.vel.push(new THREE.Vector3());
+      this.life.push(0);
+      this.grav.push(0);
+      this.baseCol.push(new THREE.Color());
+      this.pos[i * 3 + 1] = -999;
+    }
+    for (let i = 0; i < 10; i++) {
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.34, 0.46, 40),
+        new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.visible = false;
+      scene.add(ring);
+      this.rings.push(ring);
+    }
+  },
+
+  spawn({ x, y, z, count = 1, color = 0xffffff, speed = 2, spread = 1, gravity = 0, life = 0.5, size = 0.16, up = 0 }) {
+    let placed = 0;
+    for (let i = 0; i < this.max && placed < count; i++) {
+      if (this.life[i] > 0) continue;
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * speed;
+      this.baseCol[i].setHex(color);
+      this.vel[i].set(
+        Math.cos(a) * r * spread,
+        up + (Math.random() - 0.5) * speed * 0.9,
+        Math.sin(a) * r * spread
+      );
+      this.life[i] = life * (0.7 + Math.random() * 0.6);
+      this.grav[i] = gravity;
+      this.pos[i * 3] = x;
+      this.pos[i * 3 + 1] = y;
+      this.pos[i * 3 + 2] = z;
+      placed++;
+    }
+    this.points.material.size = size;
+  },
+
+  sparks(x, y, z, n) {
+    this.spawn({ x, y, z, count: n, color: 0xffd27a, speed: 3.4, spread: 1.4, gravity: 6, life: 0.4, size: 0.09 });
+    this.spawn({ x, y, z, count: Math.max(2, n >> 1), color: 0xff6a3a, speed: 2.2, spread: 1.2, gravity: 8, life: 0.35, size: 0.12 });
+  },
+
+  dust(x, y, z, n) {
+    this.spawn({ x, y, z, count: n, color: 0x9aa4b4, speed: 1.6, spread: 1.5, gravity: 2.2, life: 0.7, size: 0.22, up: 0.5 });
+  },
+
+  gold(x, y, z, n) {
+    this.spawn({ x, y, z, count: n, color: 0xffd45e, speed: 2.8, spread: 1.6, gravity: 4.5, life: 0.6, size: 0.13, up: 1.2 });
+  },
+
+  trail(x, y, z) {
+    this.spawn({ x, y, z, count: 1, color: 0x8fd0ff, speed: 0.4, spread: 0.6, gravity: 0, life: 0.3, size: 0.1 });
+  },
+
+  ring(x, y, z, color = 0xffffff, maxScale = 2.4) {
+    const ring = this.rings[this.ringCursor];
+    this.ringCursor = (this.ringCursor + 1) % this.rings.length;
+    ring.visible = true;
+    ring.position.set(x, y + 0.03, z);
+    ring.scale.setScalar(0.3);
+    ring.material.color.setHex(color);
+    ring.material.opacity = 0.9;
+    ring.userData = { life: 0.4, t: 0, maxScale };
+  },
+
+  update(dt) {
+    for (let i = 0; i < this.max; i++) {
+      if (this.life[i] <= 0) {
+        this.pos[i * 3 + 1] = -999;
+        continue;
+      }
+      this.life[i] -= dt;
+      this.vel[i].y -= this.grav[i] * dt;
+      this.pos[i * 3] += this.vel[i].x * dt;
+      this.pos[i * 3 + 1] += this.vel[i].y * dt;
+      this.pos[i * 3 + 2] += this.vel[i].z * dt;
+      const k = Math.max(0, this.life[i]);
+      const c = this.baseCol[i];
+      this.col[i * 3] = c.r * k;
+      this.col[i * 3 + 1] = c.g * k;
+      this.col[i * 3 + 2] = c.b * k;
+    }
+    this.geo.attributes.position.needsUpdate = true;
+    this.geo.attributes.color.needsUpdate = true;
+
+    for (const ring of this.rings) {
+      if (!ring.visible) continue;
+      const d = ring.userData;
+      d.t += dt / d.life;
+      if (d.t >= 1) {
+        ring.visible = false;
+        continue;
+      }
+      const s = 0.3 + (d.maxScale - 0.3) * (1 - Math.pow(1 - d.t, 3));
+      ring.scale.setScalar(s);
+      ring.material.opacity = 0.9 * (1 - d.t);
+    }
+  },
+};
+FX.init();
+
+/* ==================================================== CONFETTI (victoria) */
+/**
+ * Confetti 2D sobre un <canvas> a pantalla completa. Lanza una ráfaga en la
+ * victoria y se limpia al empezar una partida nueva. No toca el render 3D.
+ */
+const Confetti = {
+  canvas: null,
+  ctx: null,
+  parts: [],
+  raf: null,
+  last: 0,
+
+  ensure() {
+    if (this.ctx) return;
+    this.canvas = document.getElementById('confetti');
+    if (!this.canvas) return;
+    this.ctx = this.canvas.getContext('2d');
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+  },
+
+  resize() {
+    if (!this.canvas) return;
+    this.canvas.width = window.innerWidth;
+    this.canvas.height = window.innerHeight;
+  },
+
+  burst(n = 160) {
+    this.ensure();
+    if (!this.ctx) return;
+    const colors = ['#ffcf5c', '#6cc9ff', '#ff5b4d', '#5ad6a0', '#ff8fe0', '#b39dff'];
+    for (let i = 0; i < n; i++) {
+      this.parts.push({
+        x: this.canvas.width * (0.25 + Math.random() * 0.5),
+        y: -20 - Math.random() * 80,
+        vx: (Math.random() - 0.5) * 6,
+        vy: 2.5 + Math.random() * 5,
+        w: 6 + Math.random() * 6,
+        h: 10 + Math.random() * 8,
+        rot: Math.random() * Math.PI * 2,
+        vr: (Math.random() - 0.5) * 0.3,
+        color: colors[(Math.random() * colors.length) | 0],
+        life: 4 + Math.random() * 3,
+      });
+    }
+    this.last = performance.now();
+    if (!this.raf) this.raf = requestAnimationFrame((t) => this.tick(t));
+  },
+
+  tick(now) {
+    const dt = Math.min(0.05, (now - this.last) / 1000);
+    this.last = now;
+    const ctx = this.ctx;
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    for (let i = this.parts.length - 1; i >= 0; i--) {
+      const p = this.parts[i];
+      p.life -= dt;
+      if (p.life <= 0 || p.y > h + 30) {
+        this.parts.splice(i, 1);
+        continue;
+      }
+      p.vy += 2.2 * dt;
+      p.vx *= 0.99;
+      p.x += p.vx;
+      p.y += p.vy;
+      p.rot += p.vr;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+      ctx.restore();
+    }
+
+    if (this.parts.length) {
+      this.raf = requestAnimationFrame((t) => this.tick(t));
+    } else {
+      this.raf = null;
+      ctx.clearRect(0, 0, w, h);
+    }
+  },
+
+  stop() {
+    this.parts.length = 0;
+    if (this.raf) {
+      cancelAnimationFrame(this.raf);
+      this.raf = null;
+    }
+    this.ensure();
+    if (this.ctx && this.canvas) this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  },
+};
+
 /* ================================================================= ESTADO */
 const state = {
   pos: new THREE.Vector3(),
@@ -1697,6 +2202,10 @@ const state = {
   bumpTilt: new THREE.Vector2(),
   hop: 0,
   hopVel: 0,
+  shake: 0,
+  squash: 0,
+  timeScale: 1,
+  timeScaleTarget: 1,
 };
 
 const camLook = new THREE.Vector3();
@@ -1730,9 +2239,26 @@ function snapCamera() {
 
 function updateCamera(dt) {
   const { pos, look } = cameraTargets();
+
+  // FOV dinámico: se abre con la velocidad y durante los saltos.
+  const speed = Math.hypot(state.vel.x, state.vel.z);
+  const speedK = clamp(speed / CFG.maxSpeed, 0, 1);
+  const hopK = state.hop > 0.05 ? 1 : 0;
+  const fovTarget = CFG.camFovBase + speedK * CFG.camFovSpeed + hopK * CFG.camFovHop;
+  camera.fov += (fovTarget - camera.fov) * (1 - Math.exp(-5 * dt));
+  camera.updateProjectionMatrix();
+
   const k = 1 - Math.exp(-4.2 * dt);
   camera.position.lerp(pos, k);
   camLook.lerp(look, k);
+
+  // Temblor de cámara en impactos fuertes.
+  if (state.shake > 0.0001) {
+    camera.position.x += (Math.random() * 2 - 1) * state.shake;
+    camera.position.y += (Math.random() * 2 - 1) * state.shake * 0.7;
+    camera.position.z += (Math.random() * 2 - 1) * state.shake;
+  }
+
   camera.lookAt(camLook);
 }
 
@@ -1850,6 +2376,14 @@ canvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
 window.addEventListener('pointerup', endDrag);
 
 /* ==================================================================== TIRO */
+/** Anima una insignia del HUD al cambiar su valor. */
+function popBadge(el) {
+  if (!el) return;
+  el.classList.remove('pop');
+  void el.offsetWidth; // fuerza el reinicio de la animación CSS
+  el.classList.add('pop');
+}
+
 function shoot(dir, force) {
   const speed = CFG.minSpeed + (CFG.maxSpeed - CFG.minSpeed) * force;
   state.vel.set(dir.x * speed, 0, dir.z * speed);
@@ -1857,7 +2391,9 @@ function shoot(dir, force) {
   state.shots += 1;
   elShots.textContent = String(state.shots);
   elHint.classList.add('is-hidden');
+  popBadge(elShots.closest('.badge'));
 
+  AudioKit.whoosh({ from: 700 + force * 500, to: 150, dur: 0.22, gain: 0.1 + force * 0.08 });
   AudioKit.blip({
     freq: 360 + force * 340,
     freq2: 110,
@@ -1877,12 +2413,25 @@ function syncChapaMesh() {
     // pequeño margen para evitar z-fighting con el asfalto
     chapa.position.y = CFG.chapaHeight / 2 + groundY + state.hop + 0.02;
   }
-  chapa.rotation.x = state.bumpTilt.x * state.bump + state.hopVel * 0.055;
-  chapa.rotation.z = state.bumpTilt.y * state.bump;
+
+  // Squash & stretch: se aplasta al aterrizar/rebotar y se estira con la
+  // velocidad para dar sensación de peso y de movimiento. No se toca la escala
+  // mientras se hunde en el agujero (la anima updateSink).
+  if (state.phase !== 'sinking' && state.phase !== 'won') {
+    const sq = state.squash;
+    const speed = Math.hypot(state.vel.x, state.vel.z);
+    const speedK = clamp(speed / CFG.maxSpeed, 0, 1);
+    const sy = 1 - sq * 0.32 + speedK * 0.04;
+    const sxy = 1 + sq * 0.18 + speedK * 0.06;
+    chapa.scale.set(sxy, sy, sxy);
+    chapa.rotation.x = state.bumpTilt.x * state.bump + state.hopVel * 0.055 + speedK * 0.06;
+    chapa.rotation.z = state.bumpTilt.y * state.bump;
+  }
 }
 
 /** Animación de caída dentro del agujero. */
 function updateSink(dt) {
+  state.timeScaleTarget = CFG.slowSink;
   state.sinkT = Math.min(1, state.sinkT + dt / 0.7);
   const t = state.sinkT;
 
@@ -1898,7 +2447,9 @@ function updateSink(dt) {
 function winGame() {
   if (state.phase === 'won') return;
   state.phase = 'won';
+  state.timeScaleTarget = CFG.slowWin;
   chapa.visible = false;
+  AudioKit.rollSet(0);
 
   if (!state.best || state.shots < state.best) {
     state.best = state.shots;
@@ -1913,6 +2464,8 @@ function winGame() {
   elWinPotholes.textContent = String(state.potholeHits);
   elWin.hidden = false;
 
+  Confetti.burst();
+  AudioKit.fanfare();
   AudioKit.blip({ freq: 700, freq2: 980, dur: 0.22, gain: 0.16, type: 'sine' });
   window.setTimeout(() => {
     AudioKit.blip({ freq: 980, freq2: 1340, dur: 0.34, gain: 0.14, type: 'sine' });
@@ -1934,6 +2487,13 @@ function resetGame() {
   state.bumpTilt.set(0, 0);
   state.hop = 0;
   state.hopVel = 0;
+  state.shake = 0;
+  state.squash = 0;
+  state.timeScale = 1;
+  state.timeScaleTarget = 1;
+  camera.fov = CFG.camFovBase;
+  camera.updateProjectionMatrix();
+  Confetti.stop();
 
   drag.active = false;
   drag.force = 0;
@@ -1956,7 +2516,11 @@ function resetGame() {
 const clock = new THREE.Clock();
 
 function tick() {
-  const dt = Math.min(0.05, clock.getDelta());
+  const rawDt = Math.min(0.05, clock.getDelta());
+
+  // Cámara lenta: la escala de tiempo se interpola suavemente hacia su objetivo.
+  state.timeScale += (state.timeScaleTarget - state.timeScale) * (1 - Math.exp(-6 * rawDt));
+  const dt = rawDt * state.timeScale;
 
   if (state.phase === 'moving') {
     stepPhysics(dt);
@@ -1976,8 +2540,42 @@ function tick() {
     if (state.hop <= 0) {
       state.hop = 0;
       state.hopVel = 0;
+      const gy = surfaceHeightAt(state.pos.x, state.pos.z) + CFG.chapaHeight * 0.5;
+      FX.dust(state.pos.x, gy + 0.05, state.pos.z, CFG.fxDust);
+      FX.ring(state.pos.x, gy, state.pos.z, 0xbfd4f2, 1.8);
+      state.squash = 1;
+      state.shake = Math.max(state.shake, CFG.shakeLand);
+      AudioKit.thud({ freq: 78, dur: 0.12, gain: 0.1 });
       AudioKit.blip({ freq: 100, freq2: 54, dur: 0.08, gain: 0.07, type: 'square' });
     }
+  }
+
+  // Estela de velocidad y rodadura.
+  const speed = Math.hypot(state.vel.x, state.vel.z);
+  if (state.phase === 'moving' && speed > CFG.trailSpeed) {
+    const gy = surfaceHeightAt(state.pos.x, state.pos.z) + CFG.chapaHeight * 0.5;
+    FX.trailAcc += dt;
+    const rate = CFG.trailPerSec * clamp(speed / CFG.maxSpeed, 0.2, 1);
+    while (FX.trailAcc >= 1 / rate) {
+      FX.trailAcc -= 1 / rate;
+      const ux = state.vel.x / Math.max(1e-6, speed);
+      const uz = state.vel.z / Math.max(1e-6, speed);
+      FX.trail(state.pos.x - ux * 0.28, gy, state.pos.z - uz * 0.28);
+    }
+  } else {
+    FX.trailAcc = 0;
+  }
+
+  FX.update(dt);
+  if (state.squash > 0) state.squash = Math.max(0, state.squash - dt * 4.2);
+  if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 2.4);
+
+  // Rodadura: sonido de rueda que sube con la velocidad.
+  if (state.phase === 'moving' && speed > 0.4) {
+    AudioKit.rollStart();
+    AudioKit.rollSet(speed / CFG.maxSpeed);
+  } else {
+    AudioKit.rollSet(0);
   }
 
   syncChapaMesh();
@@ -1997,6 +2595,7 @@ function tick() {
 
   // pulso del aro de la meta
   const t = clock.getElapsedTime();
+  TRACK.ring.scale.setScalar(1 + Math.sin(t * 3.4) * 0.08);
   TRACK.ring.material.emissiveIntensity = 1.25 + Math.sin(t * 3.4) * 0.45;
   holeLight.intensity = 10 + Math.sin(t * 3.4) * 3;
 
@@ -2025,9 +2624,14 @@ elMusic.addEventListener('click', () => {
 
 function syncMusicButton() {
   if (!elMusic) return;
+  const theme = Music.track ? ` · ${Music.track.name}` : '';
   elMusic.classList.toggle('is-off', !Music.enabled);
   elMusic.setAttribute('aria-pressed', String(Music.enabled));
-  elMusic.title = Music.enabled ? 'Música: sí' : 'Música: no';
+  elMusic.setAttribute(
+    'aria-label',
+    Music.enabled ? `Música (${Music.track ? Music.track.name : 'ambiental'})` : 'Música'
+  );
+  elMusic.title = Music.enabled ? `Música: sí${theme}` : 'Música: no';
   try {
     window.localStorage.setItem('chapas3d.music', Music.enabled ? 'on' : 'off');
   } catch (err) {
@@ -2128,6 +2732,11 @@ function resolveWalls() {
       state.vel.x -= nx * vn * (1 + CFG.restitution);
       state.vel.z -= nz * vn * (1 + CFG.restitution);
       if (vn > 1.4) {
+        const gy = surfaceHeightAt(state.pos.x, state.pos.z) + CFG.chapaHeight * 0.5;
+        FX.sparks(state.pos.x - nx * 0.1, gy, state.pos.z - nz * 0.1, CFG.fxSparks);
+        state.shake = Math.max(state.shake, CFG.shakeWall * Math.min(1, vn / 8));
+        state.squash = Math.min(1, state.squash + 0.6);
+        AudioKit.thud({ freq: 120, dur: 0.06, gain: 0.06 });
         AudioKit.blip({ freq: 210, freq2: 90, dur: 0.07, gain: 0.05, type: 'square' });
       }
     }
@@ -2211,6 +2820,12 @@ function resolvePotholes() {
     hole.inside = true;
     state.potholeHits += 1;
     elPotholes.textContent = String(state.potholeHits);
+    popBadge(elPotholes.closest('.badge'));
+
+    const gy = surfaceHeightAt(p.x, p.z) + CFG.chapaHeight * 0.5;
+    FX.gold(p.x, gy + 0.1, p.z, CFG.fxGold);
+    FX.ring(p.x, gy, p.z, 0xffd45e, 1.6);
+    AudioKit.whoosh({ from: 200, to: 900, dur: 0.18, gain: 0.08 });
 
     const speed = Math.hypot(state.vel.x, state.vel.z);
     if (speed > 0.05) {
@@ -2358,6 +2973,17 @@ function stepPhysics(dt) {
 
     state.pos.x += state.vel.x * step;
     state.pos.z += state.vel.z * step;
+
+    // Derrape: polvo cuando va rápido y el rozamiento está frenando.
+    if (speed > 6) {
+      FX.skidAcc += step;
+      if (FX.skidAcc > 0.04) {
+        FX.skidAcc = 0;
+        const gy = surfaceHeightAt(state.pos.x, state.pos.z) + CFG.chapaHeight * 0.5;
+        FX.dust(state.pos.x, gy, state.pos.z, 1);
+      }
+    }
+
     resolveWalls();
     resolvePotholes();
     resolveRamps();
@@ -2369,6 +2995,7 @@ function stepPhysics(dt) {
     state.vel.set(0, 0, 0);
     containChapa();
     state.phase = 'aim';
+    AudioKit.rollSet(0);
   }
 
   checkHole();
