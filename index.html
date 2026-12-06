@@ -62,7 +62,7 @@
    · Pulsas, arrastras y sueltas: aparece una flecha que indica la dirección y
      la fuerza del tiro (más larga y más roja = más fuerte).
    · Pista ancha y cerrada: es imposible salirse del recorrido.
-   · Resaltes y rampas lanzan la chapa por el aire con un "¡iuhuuu!".
+   · Resaltes y rampas lanzan la chapa por el aire con un "¡llujuuuuu!".
    · Decoración procedural por tramos: árboles, rocas, postes y vallas.
    · Física propia: rozamiento, pendientes, rebotes, saltos y caída al agujero.
    · Música ambiental generada con WebAudio (pads, bajo y kalimba).
@@ -94,7 +94,7 @@ const CFG = {
   hopSpeed: 3.4,           // impulso vertical del salto del resalte (u/s)
   hopGravity: 9.8,         // gravedad que devuelve la chapa al asfalto (u/s²)
   potholeHeight: 0.4,      // altura de los resaltes del terreno (unidades)
-  cheerGain: 0.26,         // volumen del "¡iuhuuu!" sintetizado (0-1)
+  cheerGain: 0.26,         // volumen del "¡llujuuuuu!" sintetizado (0-1)
   potholeSpacing: 6,       // separación mínima entre baches (unidades)
   potholeCap: 9,           // baches como máximo por pista
   bumpRecovery: 3.4,       // velocidad con la que se recupera del tumbo (1/s)
@@ -284,7 +284,7 @@ const Voice = {
       this.voices = [];
     }
   },
-  shout(text = '¡Iuhuuu!') {
+  shout(text = '¡Llujuuuuu!') {
     if (!this.enabled || typeof window === 'undefined') return false;
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) return false;
 
@@ -1543,12 +1543,12 @@ const ground = new THREE.Mesh(
   new THREE.MeshStandardMaterial({ color: 0x0a0e16, roughness: 1, metalness: 0 })
 );
 ground.rotation.x = -Math.PI / 2;
-ground.position.y = -0.32;
+ground.position.y = -3.2;
 ground.receiveShadow = true;
 scene.add(ground);
 
 const grid = new THREE.GridHelper(140, 70, 0x17253b, 0x111c2c);
-grid.position.y = -0.24;
+grid.position.y = -3.1;
 scene.add(grid);
 
 /* ================================================================ LA CHAPA */
@@ -2142,7 +2142,7 @@ function checkHole() {
 
 /**
  * Resaltes: la elevación del terreno hace subir la chapa y, al coronarla, la
- * lanza por el aire con un pequeño acelerón y el grito "¡iuhuuu!".
+ * lanza por el aire con un pequeño acelerón y el grito "¡llujuuuuu!".
  */
 function resolvePotholes() {
   const list = TRACK.potholes;
