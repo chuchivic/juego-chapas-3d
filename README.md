@@ -128,7 +128,7 @@ Al coronar un resalte salta una voz de alegría. Hay dos maneras de que suene:
    va de /i/ a /u/). No necesita ningún fichero de audio y suena siempre.
 
 Si quieres silenciar la voz del sistema y quedarte solo con la sintetizada, pon `Voice.enabled =
-false` justo después de su definición (o `cheerGain: 0` para quitar las dos).
+false` justo después de su definición. Y para quitar también la sintetizada, deja `cheerGain: 0`.
 
 Para la música, en `Music`:
 
